@@ -76,7 +76,7 @@ fun DuplicatesScreen(
     onToggleSelect: (String) -> Unit,
     onClearSelection: () -> Unit,
     onOpenPreview: (ScannedFile) -> Unit,
-    onOpenFolder: (String) -> Unit,
+    onOpenFolder: (String, Int) -> Unit,
     onRequestDelete: () -> Unit
 ) {
     val visibleGroups = remember(groups, categoryFilter) {
@@ -179,6 +179,11 @@ fun DuplicatesScreen(
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
+                    Text(
+                        text = "支持返回其他页面或切到后台运行，通知栏将实时显示查重进度，再次进入不会重置。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     OutlinedButton(
                         onClick = onCancelScan,
                         modifier = Modifier.fillMaxWidth(),
@@ -339,7 +344,7 @@ private fun DuplicateGroupCard(
     selectedPaths: Set<String>,
     onToggleSelect: (String) -> Unit,
     onOpenPreview: (ScannedFile) -> Unit,
-    onOpenFolder: (String) -> Unit
+    onOpenFolder: (String, Int) -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -419,7 +424,7 @@ private fun DuplicateGroupCard(
                             )
                         }
                         Text(
-                            text = "${file.areaLabel} · ${file.relativeDir}",
+                            text = "${Formatters.formatShortDate(file.lastModifiedMs)} · ${file.areaLabel} · ${file.relativeDir}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -428,7 +433,7 @@ private fun DuplicateGroupCard(
                     }
 
                     IconButton(
-                        onClick = { onOpenFolder(file.relativeDir) },
+                        onClick = { onOpenFolder(file.relativeDir, file.userId) },
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(

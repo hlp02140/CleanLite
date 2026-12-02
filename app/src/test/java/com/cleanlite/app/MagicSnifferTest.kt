@@ -11,7 +11,7 @@ class MagicSnifferTest {
 
     @Test
     fun shouldSniff_targetsExtensionlessAndCacheBlobsOnly() {
-        assertTrue(MagicSniffer.shouldSniff("", 16 * 1024))
+        assertTrue(MagicSniffer.shouldSniff("", 4 * 1024))
         assertTrue(MagicSniffer.shouldSniff("cache", 20 * 1024))
         assertTrue(MagicSniffer.shouldSniff("1709123", 10 * 1024))
         assertFalse(MagicSniffer.shouldSniff("", 1024))
@@ -33,6 +33,8 @@ class MagicSnifferTest {
         assertEquals("m4a", MagicSniffer.detectExtension("\u0000\u0000\u0000\u0018ftypM4A ".toByteArray(), 12))
         assertEquals("heic", MagicSniffer.detectExtension("\u0000\u0000\u0000\u0018ftypheic".toByteArray(), 12))
         assertEquals("mp3", MagicSniffer.detectExtension("ID3\u0003\u0000".toByteArray(), 5))
+        assertEquals("silk", MagicSniffer.detectExtension("\u0002#!SILK_V3".toByteArray(), 10))
+        assertEquals("amr", MagicSniffer.detectExtension("#!AMR\n".toByteArray(), 6))
         assertEquals("pdf", MagicSniffer.detectExtension("%PDF-1.7".toByteArray(), 8))
         assertEquals("zip", MagicSniffer.detectExtension(byteArrayOf(0x50, 0x4B, 0x03, 0x04), 4))
         assertNull(MagicSniffer.detectExtension("hello world".toByteArray(), 11))

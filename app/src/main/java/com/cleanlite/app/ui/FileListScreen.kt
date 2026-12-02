@@ -6,6 +6,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,6 +86,7 @@ private data class FilterChipData(
 data class DirectoryGroup(
     val relativeDir: String,
     val areaLabel: String,
+    val userId: Int = 0,
     val files: List<ScannedFile>,
     val totalBytes: Long
 )
@@ -109,7 +112,7 @@ fun FileListScreen(
     onToggleSelectBatch: (Collection<String>) -> Unit,
     onClearSelection: () -> Unit,
     onOpenPreview: (ScannedFile) -> Unit,
-    onOpenFolderInFileManager: (String) -> Unit,
+    onOpenFolderInFileManager: (String, Int) -> Unit,
     onRequestDelete: () -> Unit
 ) {
     val isCategoryMode = screen is AppScreen.CategoryFiles || screen is AppScreen.SafeCleanFiles
@@ -175,7 +178,9 @@ fun FileListScreen(
         }
         when (sortOption) {
             SortOption.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            SortOption.SIZE_ASC -> filtered.sortedBy { it.sizeBytes }
             SortOption.TIME_DESC -> filtered.sortedByDescending { it.lastModifiedMs }
+            SortOption.TIME_ASC -> filtered.sortedBy { it.lastModifiedMs }
             SortOption.NAME_ASC -> filtered.sortedBy { it.name.lowercase() }
         }
     }
@@ -184,11 +189,13 @@ fun FileListScreen(
         if (!groupByFolder) {
             emptyList()
         } else {
-            visibleFiles.groupBy { it.relativeDir }
-                .map { (dir, list) ->
+            visibleFiles.groupBy { "${it.userId}:${it.relativeDir}" }
+                .map { (_, list) ->
+                    val first = list.first()
                     DirectoryGroup(
-                        relativeDir = dir,
-                        areaLabel = list.first().areaLabel,
+                        relativeDir = first.relativeDir,
+                        areaLabel = first.areaLabel,
+                        userId = first.userId,
                         files = list,
                         totalBytes = list.sumOf { it.sizeBytes }
                     )
@@ -234,8 +241,8 @@ fun FileListScreen(
             },
             actions = {
                 if (screen is AppScreen.FolderFiles && baseFiles.isNotEmpty()) {
-                    val sampleDir = baseFiles.first().relativeDir
-                    IconButton(onClick = { onOpenFolderInFileManager(sampleDir) }) {
+                    val sample = baseFiles.first()
+                    IconButton(onClick = { onOpenFolderInFileManager(sample.relativeDir, sample.userId) }) {
                         Icon(
                             imageVector = Icons.Rounded.FolderOpen,
                             contentDescription = "在文件管理中打开"
@@ -323,6 +330,26 @@ fun FileListScreen(
             }
         }
 
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(
+                listOf(
+                    SortOption.SIZE_DESC to "体积最大",
+                    SortOption.TIME_DESC to "最新修改",
+                    SortOption.TIME_ASC to "最早修改",
+                    SortOption.SIZE_ASC to "体积最小"
+                )
+            ) { (opt, label) ->
+                FilterChip(
+                    selected = sortOption == opt,
+                    onClick = { onSortChange(opt) },
+                    label = { Text(label) }
+                )
+            }
+        }
+
         if (screen != AppScreen.SafeCleanFiles) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
@@ -374,14 +401,14 @@ fun FileListScreen(
             ) {
                 if (groupByFolder) {
                     groupedDirs.forEach { group ->
-                        item(key = "hdr:${group.relativeDir}") {
+                        item(key = "hdr:${group.userId}:${group.relativeDir}") {
                             val groupPaths = remember(group.files) { group.files.map { it.path } }
                             val allInGroupSelected = groupPaths.all { it in selectedPaths }
                             DirectoryGroupHeader(
                                 group = group,
                                 allSelected = allInGroupSelected,
                                 onToggleSelectGroup = { onToggleSelectBatch(groupPaths) },
-                                onOpenFolder = { onOpenFolderInFileManager(group.relativeDir) }
+                                onOpenFolder = { onOpenFolderInFileManager(group.relativeDir, group.userId) }
                             )
                         }
                         items(group.files, key = { it.path }) { file ->
@@ -485,7 +512,7 @@ fun DirectoryGroupHeader(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FileItemRow(
     file: ScannedFile,
@@ -533,15 +560,18 @@ fun FileItemRow(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = Formatters.formatBytes(file.sizeBytes),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     MicroBadge(
                         text = file.advice.level.badgeLabel,
@@ -553,6 +583,20 @@ fun FileItemRow(
                             text = if (file.ownerInstalled) file.ownerAppName else "${file.ownerAppName}(已卸载)",
                             bg = MaterialTheme.colorScheme.surfaceVariant,
                             fg = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (file.isChatMedia) {
+                        MicroBadge(
+                            text = "聊天",
+                            bg = Color(0xFFE0E7FF),
+                            fg = Color(0xFF3730A3)
+                        )
+                    }
+                    if (file.userId != 0) {
+                        MicroBadge(
+                            text = "分身",
+                            bg = Color(0xFFF3E8FF),
+                            fg = Color(0xFF6B21A8)
                         )
                     }
                     if (file.detectedByMagic) {
@@ -675,6 +719,9 @@ private fun MicroBadge(text: String, bg: Color, fg: Color) {
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = fg,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
         )
     }

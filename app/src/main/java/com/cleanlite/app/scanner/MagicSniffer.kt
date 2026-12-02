@@ -8,11 +8,11 @@ import java.io.FileInputStream
  * disguised images, videos, audio, PDFs, and archives left behind by apps.
  */
 object MagicSniffer {
-    const val MIN_SNIFF_BYTES = 8L * 1024L
+    const val MIN_SNIFF_BYTES = 2L * 1024L
 
     private val genericCacheExtensions = setOf(
         "", "tmp", "temp", "cache", "dat", "bin", "exo", "cnt",
-        "enc", "part", "download", "crdownload", "file", "0", "1", "2", "bak"
+        "enc", "part", "download", "crdownload", "file", "0", "1", "2", "bak", "mdl"
     )
 
     fun shouldSniff(extension: String, sizeBytes: Long): Boolean {
@@ -105,6 +105,25 @@ object MagicSniffer {
 
         // FLAC
         if (matchesAscii(header, 0, "fLaC")) return "flac"
+
+        // WeChat / QQ SILK voice messages (#!SILK_V3 or \x02#!SILK_V3)
+        if (length >= 9 && (matchesAscii(header, 0, "#!SILK") ||
+                (header[0] == 0x02.toByte() && matchesAscii(header, 1, "#!SILK")))
+        ) {
+            return "silk"
+        }
+
+        // AMR voice messages (#!AMR)
+        if (length >= 5 && matchesAscii(header, 0, "#!AMR")) return "amr"
+
+        // BMP image (BM + reserved zero bytes)
+        if (length >= 10 &&
+            header[0] == 'B'.code.toByte() && header[1] == 'M'.code.toByte() &&
+            header[6] == 0x00.toByte() && header[7] == 0x00.toByte() &&
+            header[8] == 0x00.toByte() && header[9] == 0x00.toByte()
+        ) {
+            return "bmp"
+        }
 
         // PDF
         if (matchesAscii(header, 0, "%PDF")) return "pdf"

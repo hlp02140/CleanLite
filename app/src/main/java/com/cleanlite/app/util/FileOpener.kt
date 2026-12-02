@@ -107,13 +107,22 @@ object FileOpener {
      * 3) Dynamically discover any launcher app whose package or label matches a File Manager
      * Always copies the exact path to clipboard when deep-linking isn't natively honored by the OEM ROM.
      */
-    fun openFolderInFileManager(context: Context, relativeDir: String): Result<String> {
+    fun openFolderInFileManager(
+        context: Context,
+        relativeDir: String,
+        userId: Int = 0
+    ): Result<String> {
         val cleanRel = relativeDir.trim('/').let {
             if (it == "内部存储根目录") "" else it
         }
-        val rootPath = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        val rootPath = if (userId == 0) {
+            Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        } else {
+            "/storage/emulated/$userId"
+        }
         val fullPath = if (cleanRel.isEmpty()) rootPath else "$rootPath/$cleanRel"
-        val isRestricted = cleanRel.startsWith("Android/data", ignoreCase = true) ||
+        val isRestricted = userId != 0 ||
+            cleanRel.startsWith("Android/data", ignoreCase = true) ||
             cleanRel.startsWith("Android/obb", ignoreCase = true)
 
         val docId = if (cleanRel.isEmpty()) "primary:" else "primary:$cleanRel"

@@ -27,7 +27,7 @@ object Formatters {
 
     fun formatShortDate(timestampMs: Long): String {
         if (timestampMs <= 0L) return ""
-        val formatter = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+        val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         return formatter.format(Date(timestampMs))
     }
 

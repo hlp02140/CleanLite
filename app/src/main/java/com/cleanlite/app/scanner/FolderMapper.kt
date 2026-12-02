@@ -24,6 +24,7 @@ object FolderMapper {
         "com.bilibili.app.in" to "哔哩哔哩国际版",
         "com.ss.android.ugc.aweme" to "抖音",
         "com.ss.android.ugc.aweme.lite" to "抖音极速版",
+        "com.ss.android.ugc.lifeservices" to "抖音生活服务",
         "com.smile.gifmaker" to "快手",
         "com.xingin.xhs" to "小红书",
         "com.quark.browser" to "夸克",
@@ -44,8 +45,11 @@ object FolderMapper {
         "com.zhihu.android" to "知乎",
         "com.sina.weibo" to "微博",
         "com.taobao.taobao" to "淘宝",
+        "com.taobao.idlefish" to "闲鱼",
         "com.jingdong.app.mall" to "京东",
         "com.xunmeng.pinduoduo" to "拼多多",
+        "com.sankuai.meituan" to "美团",
+        "com.shizhuang.duapp" to "得物",
         "com.eg.android.AlipayGphone" to "支付宝",
         "cn.wps.moffice_eng" to "WPS Office",
         "com.dragon.read" to "番茄小说",
@@ -64,7 +68,24 @@ object FolderMapper {
     fun attribute(
         absolutePath: String,
         storageRoot: String,
-        packageLabelResolver: (String) -> String? = { null }
+        packageLabelResolver: (String) -> String? = { null },
+        userId: Int = 0,
+        userLabel: String = ""
+    ): FolderAttribution {
+        val base = attributeInternal(absolutePath, storageRoot, packageLabelResolver)
+        if (userId == 0) return base
+        val tag = userLabel.ifBlank { "分身$userId" }
+        return base.copy(
+            areaKey = "u$userId:${base.areaKey}",
+            areaLabel = "$tag · ${base.areaLabel}",
+            ownerAppName = base.ownerAppName?.let { "$it (分身)" }
+        )
+    }
+
+    private fun attributeInternal(
+        absolutePath: String,
+        storageRoot: String,
+        packageLabelResolver: (String) -> String?
     ): FolderAttribution {
         val normalizedRoot = storageRoot.trimEnd('/')
         val normalizedPath = absolutePath.replace('\\', '/')

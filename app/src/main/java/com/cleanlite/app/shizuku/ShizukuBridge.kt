@@ -7,9 +7,12 @@ import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.cleanlite.app.BuildConfig
+import com.cleanlite.app.model.SecondaryUserProfile
 import com.cleanlite.app.model.ShizukuStatus
+import com.cleanlite.app.scanner.InstalledAppResolver
 import com.cleanlite.app.scanner.RawScannedEntry
 import com.cleanlite.app.scanner.ScanLineCodec
+import com.cleanlite.app.scanner.ShizukuPackageRecord
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -278,12 +281,56 @@ class ShizukuBridge(private val appContext: Context) {
         }
     }
 
-    suspend fun uninstallPackage(packageName: String): Boolean = withContext(Dispatchers.IO) {
-        val svc = ensureService() ?: return@withContext false
+    suspend fun uninstallPackage(packageName: String, userId: Int = 0): Boolean =
+        withContext(Dispatchers.IO) {
+            val svc = ensureService() ?: return@withContext false
+            try {
+                if (userId == 0) {
+                    svc.uninstallPackage(packageName) == 0
+                } else {
+                    svc.uninstallPackageForUser(packageName, userId) == 0
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+    suspend fun listSecondaryUsers(): List<SecondaryUserProfile> = withContext(Dispatchers.IO) {
+        val svc = ensureService() ?: return@withContext emptyList()
         try {
-            svc.uninstallPackage(packageName) == 0
+            val raw = svc.listSecondaryUsers() ?: return@withContext emptyList()
+            raw.mapNotNull { line ->
+                val tab = line.indexOf('\t')
+                if (tab <= 0) return@mapNotNull null
+                val id = line.substring(0, tab).toIntOrNull() ?: return@mapNotNull null
+                val label = line.substring(tab + 1).trim().ifEmpty { "应用分身" }
+                SecondaryUserProfile(
+                    userId = id,
+                    label = label,
+                    storageRoot = "/storage/emulated/$id"
+                )
+            }
         } catch (_: Throwable) {
-            false
+            emptyList()
+        }
+    }
+
+    suspend fun listUserPackages(userId: Int): Set<String> = withContext(Dispatchers.IO) {
+        val svc = ensureService() ?: return@withContext emptySet()
+        try {
+            svc.listUserPackages(userId)?.toSet() ?: emptySet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
+    suspend fun listPackagesForUser(userId: Int): List<ShizukuPackageRecord> = withContext(Dispatchers.IO) {
+        val svc = ensureService() ?: return@withContext emptyList()
+        try {
+            val raw = svc.listPackagesForUser(userId) ?: return@withContext emptyList()
+            raw.mapNotNull { InstalledAppResolver.parseShizukuPackageLine(it) }
+        } catch (_: Throwable) {
+            emptyList()
         }
     }
 

@@ -22,6 +22,7 @@ import com.cleanlite.app.model.ScannedFile
 import com.cleanlite.app.model.ShizukuStatus
 import com.cleanlite.app.model.SortOption
 import com.cleanlite.app.model.StorageStats
+import com.cleanlite.app.service.ScanForegroundService
 import com.cleanlite.app.util.FileDetailInfo
 import com.cleanlite.app.util.FileOpener
 import com.cleanlite.app.util.Formatters
@@ -41,17 +42,18 @@ sealed interface AppScreen {
     data object StorageAnalysis : AppScreen
     data object SafeCleanFiles : AppScreen
     data class Duplicates(
-        val scopePackage: String? = null,
+        val scopeAppKey: String? = null,
         val scopeTitle: String? = null
     ) : AppScreen
     data object AppList : AppScreen
-    data class AppDetail(val packageName: String) : AppScreen
+    data class AppDetail(val appKey: String) : AppScreen
     data class CategoryFiles(val category: FileCategory) : AppScreen
-    data class FolderFiles(val areaKey: String, val areaLabel: String) : AppScreen
+    data class FolderFiles(val areaKey: String, val areaLabel: String, val userId: Int = 0) : AppScreen
 }
 
 enum class AppFilterMode(val label: String) {
     HAS_FILES("有产生文件"),
+    CLONE_APPS("应用分身"),
     USER_APPS("用户应用"),
     SYSTEM_APPS("系统应用"),
     RESIDUAL_ONLY("已卸载残留")
@@ -85,10 +87,12 @@ data class CleanerUiState(
     val folderSummaries: List<FolderAreaSummary> = emptyList(),
     val duplicateProgress: DuplicateScanProgress = DuplicateScanProgress(),
     val hasCompletedDuplicateScan: Boolean = false,
-    val duplicateScopePackage: String? = null,
+    val duplicateScopeKey: String? = null,
+    val duplicateScopeTitle: String? = null,
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val duplicateCategoryFilter: FileCategory? = null,
     val appInventory: List<AppStorageEntry> = emptyList(),
+    val isAppListRestricted: Boolean = false,
     val isLoadingApps: Boolean = false,
     val appFilterMode: AppFilterMode = AppFilterMode.HAS_FILES,
     val searchQuery: String = "",
@@ -96,6 +100,7 @@ data class CleanerUiState(
     val groupByFolder: Boolean = true,
     val activeFilterKey: String? = null,
     val activeRiskFilter: RiskLevel? = null,
+    val activeChatOnly: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val previewFile: ScannedFile? = null,
     val previewDetail: FileDetailInfo? = null,
@@ -152,7 +157,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
     fun requestShizukuPermission() {
         val alreadyGranted = shizuku.requestPermission()
         if (alreadyGranted) {
-            _uiState.update { it.copy(bannerMessage = "Shizuku 已授权，重新扫描即可穿透 Android/data 目录") }
+            _uiState.update { it.copy(bannerMessage = "Shizuku 已授权，重新扫描即可穿透 Android/data 与应用分身目录") }
         }
     }
 
@@ -173,6 +178,8 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
 
         scanJob?.cancel()
         duplicateJob?.cancel()
+        ScanForegroundService.start(app, "全盘清 · 后台全量扫描", "正在扫描内部存储与分身目录...")
+
         scanJob = viewModelScope.launch {
             try {
                 val includeHidden = _uiState.value.includeHidden
@@ -182,33 +189,51 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                     enableShizukuScan = useShizuku
                 ) { progress ->
                     _uiState.update { it.copy(scanProgress = progress) }
+                    if (progress.isScanning) {
+                        ScanForegroundService.updateProgress(
+                            context = app,
+                            title = "全盘清 · ${progress.phaseLabel}",
+                            text = "已检出 ${progress.scannedFiles} 项 · ${Formatters.formatBytes(progress.scannedBytes)}",
+                            current = 0,
+                            max = 0,
+                            indeterminate = true
+                        )
+                    }
                 }
                 val (categories, folders) = withContext(Dispatchers.Default) {
                     buildSummaries(scanned)
                 }
-                val apps = appInventoryScanner.buildAppInventory(scanned)
+                val inventory = appInventoryScanner.buildAppInventory(scanned)
                 val stats = scanner.getStorageStats()
+                val totalBytes = categories.sumOf { it.totalBytes }
                 _uiState.update {
                     it.copy(
                         allFiles = scanned,
                         categorySummaries = categories,
                         folderSummaries = folders,
-                        appInventory = apps,
+                        appInventory = inventory.entries,
+                        isAppListRestricted = inventory.isAppListRestricted,
                         storageStats = stats,
                         hasCompletedScan = true,
                         hasCompletedDuplicateScan = false,
-                        duplicateScopePackage = null,
+                        duplicateScopeKey = null,
+                        duplicateScopeTitle = null,
                         duplicateGroups = emptyList(),
                         selectedPaths = emptySet(),
                         lastDeleteReport = null
                     )
                 }
+                stopForegroundIfIdle(
+                    completionTitle = "全盘扫描完成",
+                    completionText = "共检出 ${scanned.size} 个文件（${Formatters.formatBytes(totalBytes)}），点击查看结果"
+                )
             } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(
                         scanProgress = it.scanProgress.copy(isScanning = false, phaseLabel = "已停止扫描")
                     )
                 }
+                stopForegroundIfIdle()
             } catch (e: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -216,6 +241,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                         bannerMessage = "扫描失败：${e.message ?: "未知错误"}"
                     )
                 }
+                stopForegroundIfIdle()
             }
         }
     }
@@ -224,44 +250,75 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
         scanJob?.cancel()
     }
 
-    // ---- Duplicate Finder (Full-disk or Single-App scoped) ----
+    // ---- Background-Persistent Duplicate Finder (Full-disk or Single-App/Clone scoped) ----
 
-    fun openDuplicates(scopePackage: String? = null, scopeTitle: String? = null) {
+    fun openDuplicates(scopeAppKey: String? = null, scopeTitle: String? = null) {
         if (!_uiState.value.hasCompletedScan) {
             showBanner("请先点击「开始全量扫描」，完成后即可查重")
             return
         }
         val state = _uiState.value
-        val sameScopeReady = state.hasCompletedDuplicateScan && state.duplicateScopePackage == scopePackage
-        _uiState.update {
-            it.copy(
-                screen = AppScreen.Duplicates(scopePackage, scopeTitle),
-                duplicateCategoryFilter = null,
-                selectedPaths = emptySet(),
-                duplicateGroups = if (sameScopeReady) it.duplicateGroups else emptyList(),
-                hasCompletedDuplicateScan = sameScopeReady
-            )
+        val sameScopeScanning = state.duplicateProgress.isScanning && state.duplicateScopeKey == scopeAppKey
+        val sameScopeCompleted = state.hasCompletedDuplicateScan && state.duplicateScopeKey == scopeAppKey
+
+        if (sameScopeScanning) {
+            // Re-attach cleanly to the live background scan without resetting progress!
+            _uiState.update {
+                it.copy(screen = AppScreen.Duplicates(scopeAppKey, scopeTitle))
+            }
+            return
         }
-        if (sameScopeReady) {
-            if (_uiState.value.duplicateGroups.isNotEmpty()) {
+
+        if (sameScopeCompleted) {
+            _uiState.update {
+                it.copy(
+                    screen = AppScreen.Duplicates(scopeAppKey, scopeTitle),
+                    duplicateCategoryFilter = null
+                )
+            }
+            if (_uiState.value.selectedPaths.isEmpty() && state.duplicateGroups.isNotEmpty()) {
                 selectAllRedundantDuplicates(null)
             }
-        } else {
-            startDuplicateScan(scopePackage)
+            return
+        }
+
+        // Start fresh scan for this scope
+        _uiState.update {
+            it.copy(
+                screen = AppScreen.Duplicates(scopeAppKey, scopeTitle),
+                duplicateCategoryFilter = null,
+                selectedPaths = emptySet(),
+                duplicateGroups = emptyList(),
+                hasCompletedDuplicateScan = false
+            )
+        }
+        startDuplicateScan(scopeAppKey, scopeTitle)
+    }
+
+    fun resumeRunningDuplicates() {
+        val state = _uiState.value
+        if (state.duplicateProgress.isScanning || state.hasCompletedDuplicateScan) {
+            _uiState.update {
+                it.copy(screen = AppScreen.Duplicates(state.duplicateScopeKey, state.duplicateScopeTitle))
+            }
         }
     }
 
-    fun startDuplicateScan(scopePackage: String? = (_uiState.value.screen as? AppScreen.Duplicates)?.scopePackage) {
+    fun startDuplicateScan(
+        scopeAppKey: String? = (_uiState.value.screen as? AppScreen.Duplicates)?.scopeAppKey,
+        scopeTitle: String? = (_uiState.value.screen as? AppScreen.Duplicates)?.scopeTitle
+    ) {
         val all = _uiState.value.allFiles
-        val sourceFiles = if (scopePackage.isNullOrBlank()) {
+        val sourceFiles = if (scopeAppKey.isNullOrBlank()) {
             all
         } else {
-            all.filter { it.ownerPackage == scopePackage }
+            all.filter { it.ownerAppKey == scopeAppKey }
         }
         if (sourceFiles.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    duplicateScopePackage = scopePackage,
+                    duplicateScopeKey = scopeAppKey,
+                    duplicateScopeTitle = scopeTitle,
                     duplicateGroups = emptyList(),
                     hasCompletedDuplicateScan = true,
                     duplicateProgress = DuplicateScanProgress(isScanning = false, phaseLabel = "查重完成")
@@ -270,28 +327,71 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val notifTitle = if (scopeTitle.isNullOrBlank()) {
+            "全盘清 · 后台重复文件查重"
+        } else {
+            "全盘清 · 正在查重「$scopeTitle」"
+        }
+
         duplicateJob?.cancel()
+        ScanForegroundService.start(app, notifTitle, "正在按文件体积与 SHA-256 精确比对...")
+
         duplicateJob = viewModelScope.launch {
             try {
-                _uiState.update { it.copy(duplicateScopePackage = scopePackage) }
+                _uiState.update {
+                    it.copy(
+                        duplicateScopeKey = scopeAppKey,
+                        duplicateScopeTitle = scopeTitle,
+                        hasCompletedDuplicateScan = false,
+                        duplicateGroups = emptyList()
+                    )
+                }
                 val groups = duplicateScanner.findDuplicates(sourceFiles) { progress ->
                     _uiState.update { it.copy(duplicateProgress = progress) }
+                    if (progress.isScanning) {
+                        val hasTotal = progress.totalCandidates > 0
+                        val text = if (hasTotal) {
+                            "${progress.phaseLabel} (${progress.processedCandidates}/${progress.totalCandidates})"
+                        } else {
+                            progress.phaseLabel
+                        }
+                        ScanForegroundService.updateProgress(
+                            context = app,
+                            title = notifTitle,
+                            text = text,
+                            current = progress.processedCandidates,
+                            max = progress.totalCandidates,
+                            indeterminate = !hasTotal
+                        )
+                    }
                 }
                 val defaultRedundant = groups.flatMap { g ->
                     g.files.filter { it.path != g.keepPath }.map { it.path }
                 }.toSet()
+                val reclaimBytes = groups.sumOf { it.reclaimableBytes }
                 _uiState.update {
                     it.copy(
-                        duplicateScopePackage = scopePackage,
+                        duplicateScopeKey = scopeAppKey,
+                        duplicateScopeTitle = scopeTitle,
                         duplicateGroups = groups,
                         hasCompletedDuplicateScan = true,
                         selectedPaths = if (it.screen is AppScreen.Duplicates) defaultRedundant else it.selectedPaths
                     )
                 }
+                val doneLabel = if (groups.isEmpty()) {
+                    "未发现完全相同的重复文件"
+                } else {
+                    "发现 ${groups.size} 组重复文件，可一键释放 ${Formatters.formatBytes(reclaimBytes)}"
+                }
+                stopForegroundIfIdle(
+                    completionTitle = if (scopeTitle.isNullOrBlank()) "重复文件查重完成" else "「$scopeTitle」查重完成",
+                    completionText = doneLabel
+                )
             } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(duplicateProgress = it.duplicateProgress.copy(isScanning = false, phaseLabel = "已停止查重"))
                 }
+                stopForegroundIfIdle()
             } catch (e: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -299,6 +399,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                         bannerMessage = "查重失败：${e.message ?: "未知错误"}"
                     )
                 }
+                stopForegroundIfIdle()
             }
         }
     }
@@ -321,7 +422,15 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(selectedPaths = redundant) }
     }
 
-    // ---- Full App Scanner & Per-App Cleanup ----
+    private fun stopForegroundIfIdle(completionTitle: String? = null, completionText: String? = null) {
+        val state = _uiState.value
+        val stillBusy = state.scanProgress.isScanning || state.duplicateProgress.isScanning
+        if (!stillBusy) {
+            ScanForegroundService.stop(app, completionTitle, completionText)
+        }
+    }
+
+    // ---- Full App Scanner & Per-App / Clone Cleanup ----
 
     fun openAppList() {
         _uiState.update {
@@ -337,8 +446,14 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
     fun refreshAppInventory() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingApps = true) }
-            val apps = appInventoryScanner.buildAppInventory(_uiState.value.allFiles)
-            _uiState.update { it.copy(appInventory = apps, isLoadingApps = false) }
+            val inventory = appInventoryScanner.buildAppInventory(_uiState.value.allFiles)
+            _uiState.update {
+                it.copy(
+                    appInventory = inventory.entries,
+                    isAppListRestricted = inventory.isAppListRestricted,
+                    isLoadingApps = false
+                )
+            }
         }
     }
 
@@ -346,22 +461,27 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(appFilterMode = mode) }
     }
 
-    fun openAppDetail(packageName: String) {
+    fun openAppDetail(appKey: String) {
         _uiState.update {
             it.copy(
-                screen = AppScreen.AppDetail(packageName),
+                screen = AppScreen.AppDetail(appKey),
                 searchQuery = "",
                 activeFilterKey = null,
                 activeRiskFilter = null,
+                activeChatOnly = false,
                 selectedPaths = emptySet(),
                 groupByFolder = true
             )
         }
     }
 
+    fun toggleActiveChatOnly() {
+        _uiState.update { it.copy(activeChatOnly = !it.activeChatOnly) }
+    }
+
     fun requestCleanAppCache(appEntry: AppStorageEntry) {
         val cacheFiles = _uiState.value.allFiles.filter {
-            it.ownerPackage == appEntry.packageName && it.advice.level == RiskLevel.SAFE_CLEAN
+            it.ownerAppKey == appEntry.appKey && it.advice.level == RiskLevel.SAFE_CLEAN
         }
         _uiState.update {
             it.copy(appActionConfirm = AppActionConfirm.CleanCache(appEntry, cacheFiles))
@@ -369,7 +489,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun requestDeepUninstall(appEntry: AppStorageEntry) {
-        val appFiles = _uiState.value.allFiles.filter { it.ownerPackage == appEntry.packageName }
+        val appFiles = _uiState.value.allFiles.filter { it.ownerAppKey == appEntry.appKey }
         val (externalData, sharedMedia) = appFiles.partition {
             it.relativeDir.startsWith("Android/data/", ignoreCase = true) ||
                 it.relativeDir.startsWith("Android/obb/", ignoreCase = true) ||
@@ -418,15 +538,19 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(isDeleting = true, deletingLabel = "正在清理 ${action.app.appName} 的缓存文件...")
             }
             val deleteResult = scanner.deleteFiles(action.cacheFiles)
-            val cacheDirCleaned = scanner.deleteAppExternalDirs(action.app.packageName, cacheOnly = true)
+            val cacheDirCleaned = scanner.deleteAppExternalDirs(
+                packageName = action.app.packageName,
+                userId = action.app.userId,
+                cacheOnly = true
+            )
             applyPostDeletion(
                 deletedPaths = deleteResult.deletedPaths,
                 message = if (deleteResult.report.deletedCount > 0) {
                     "已清理 ${action.app.appName} ${deleteResult.report.deletedCount} 个缓存文件，释放 ${Formatters.formatBytes(deleteResult.report.freedBytes)}"
                 } else if (cacheDirCleaned) {
-                    "已清空 ${action.app.appName} 外部缓存目录（如需清理内部私有缓存，可点击「系统存储设置」）"
+                    "已清空 ${action.app.appName} 外部缓存目录（如需清理内部私有缓存，可点击「系统存储」）"
                 } else {
-                    "未发现可删除的外部缓存文件，可点「系统存储设置」清理内部缓存"
+                    "未发现可删除的外部缓存文件，可点「系统存储」清理内部缓存"
                 }
             )
         }
@@ -453,24 +577,30 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val deleteResult = scanner.deleteFiles(targets)
-            scanner.deleteAppExternalDirs(appEntry.packageName, cacheOnly = false)
+            scanner.deleteAppExternalDirs(
+                packageName = appEntry.packageName,
+                userId = appEntry.userId,
+                cacheOnly = false
+            )
 
             var uninstallTip = ""
             if (appEntry.isInstalled) {
                 val shizukuUninstalled = if (shizuku.refreshStatus() == ShizukuStatus.READY) {
-                    shizuku.uninstallPackage(appEntry.packageName)
+                    shizuku.uninstallPackage(appEntry.packageName, appEntry.userId)
                 } else {
                     false
                 }
                 if (shizukuUninstalled) {
                     uninstallTip = "并已通过 Shizuku 彻底卸载 ${appEntry.appName}"
-                } else {
+                } else if (appEntry.userId == 0) {
                     val launched = FileOpener.launchSystemUninstall(app, appEntry.packageName)
                     uninstallTip = if (launched) {
                         "已唤起系统卸载确认窗口"
                     } else {
                         "请前往系统应用信息中手动卸载"
                     }
+                } else {
+                    uninstallTip = "请授权 Shizuku 或在系统设置「应用分身」中关闭该分身"
                 }
             }
 
@@ -491,8 +621,8 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun openFolderInFileManager(relativeDir: String) {
-        val result = FileOpener.openFolderInFileManager(app, relativeDir)
+    fun openFolderInFileManager(relativeDir: String, userId: Int = 0) {
+        val result = FileOpener.openFolderInFileManager(app, relativeDir, userId)
         result.onSuccess { showBanner(it) }
         result.onFailure { showBanner(it.message ?: "无法跳转到文件管理") }
     }
@@ -506,19 +636,21 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                 searchQuery = "",
                 activeFilterKey = null,
                 activeRiskFilter = null,
+                activeChatOnly = false,
                 selectedPaths = emptySet(),
                 groupByFolder = true
             )
         }
     }
 
-    fun openFolder(areaKey: String, areaLabel: String) {
+    fun openFolder(areaKey: String, areaLabel: String, userId: Int = 0) {
         _uiState.update {
             it.copy(
-                screen = AppScreen.FolderFiles(areaKey, areaLabel),
+                screen = AppScreen.FolderFiles(areaKey, areaLabel, userId),
                 searchQuery = "",
                 activeFilterKey = null,
                 activeRiskFilter = null,
+                activeChatOnly = false,
                 selectedPaths = emptySet(),
                 groupByFolder = true
             )
@@ -550,6 +682,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                 searchQuery = "",
                 activeFilterKey = null,
                 activeRiskFilter = null,
+                activeChatOnly = false,
                 selectedPaths = emptySet(),
                 groupByFolder = true
             )
@@ -586,12 +719,12 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
             clearSelection()
             return true
         }
-        if (current.screen is AppScreen.Duplicates && current.screen.scopePackage != null) {
-            duplicateJob?.cancel()
-            val pkg = current.screen.scopePackage
+        // NOTE: Never cancel background duplicateJob when leaving Duplicates screen!
+        if (current.screen is AppScreen.Duplicates && current.screen.scopeAppKey != null) {
+            val appKey = current.screen.scopeAppKey
             _uiState.update {
                 it.copy(
-                    screen = AppScreen.AppDetail(pkg),
+                    screen = AppScreen.AppDetail(appKey),
                     selectedPaths = emptySet()
                 )
             }
@@ -604,6 +737,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                     searchQuery = "",
                     activeFilterKey = null,
                     activeRiskFilter = null,
+                    activeChatOnly = false,
                     selectedPaths = emptySet()
                 )
             }
@@ -616,6 +750,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                     searchQuery = "",
                     activeFilterKey = null,
                     activeRiskFilter = null,
+                    activeChatOnly = false,
                     selectedPaths = emptySet()
                 )
             }
@@ -781,12 +916,13 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
-        val apps = appInventoryScanner.buildAppInventory(remaining)
+        val inventory = appInventoryScanner.buildAppInventory(remaining)
+        val apps = inventory.entries
         val stats = scanner.getStorageStats()
 
         _uiState.update {
             val nextScreen = when (val cur = it.screen) {
-                is AppScreen.AppDetail -> if (apps.any { a -> a.packageName == cur.packageName }) cur else AppScreen.AppList
+                is AppScreen.AppDetail -> if (apps.any { a -> a.appKey == cur.appKey }) cur else AppScreen.AppList
                 else -> cur
             }
             it.copy(
@@ -796,6 +932,7 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                 folderSummaries = folders,
                 duplicateGroups = updatedDuplicates,
                 appInventory = apps,
+                isAppListRestricted = inventory.isAppListRestricted,
                 storageStats = stats,
                 selectedPaths = it.selectedPaths - deletedPaths,
                 isDeleting = false,
@@ -832,6 +969,8 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
             val areaLabel: String,
             val sampleDir: String,
             val ownerPackage: String?,
+            val userId: Int,
+            val userLabel: String,
             var count: Int = 0,
             var totalBytes: Long = 0L,
             var safeCleanBytes: Long = 0L,
@@ -851,6 +990,8 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                     areaLabel = file.areaLabel,
                     sampleDir = file.relativeDir,
                     ownerPackage = file.ownerPackage,
+                    userId = file.userId,
+                    userLabel = file.userLabel,
                     requiresShizuku = file.requiresShizuku
                 )
             }
@@ -877,6 +1018,8 @@ class CleanerViewModel(application: Application) : AndroidViewModel(application)
                     areaLabel = it.areaLabel,
                     sampleRelativeDir = it.sampleDir,
                     ownerPackage = it.ownerPackage,
+                    userId = it.userId,
+                    userLabel = it.userLabel,
                     count = it.count,
                     totalBytes = it.totalBytes,
                     safeCleanBytes = it.safeCleanBytes,

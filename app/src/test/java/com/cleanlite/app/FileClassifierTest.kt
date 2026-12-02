@@ -14,6 +14,7 @@ class FileClassifierTest {
         assertEquals("", FileClassifier.extractExtension("README"))
         assertEquals("", FileClassifier.extractExtension("trailingdot."))
         assertEquals("apk", FileClassifier.extractExtension("微信_8.0.apk"))
+        assertEquals("apk", FileClassifier.extractExtension("QQ接收安装包.apk.1"))
     }
 
     @Test
@@ -24,6 +25,8 @@ class FileClassifierTest {
         assertEquals(FileCategory.VIDEO, FileClassifier.classifyExtension("m4s"))
         assertEquals(FileCategory.AUDIO, FileClassifier.classifyExtension("mp3"))
         assertEquals(FileCategory.AUDIO, FileClassifier.classifyExtension("flac"))
+        assertEquals(FileCategory.AUDIO, FileClassifier.classifyExtension("silk"))
+        assertEquals(FileCategory.AUDIO, FileClassifier.classifyExtension("slk"))
         assertEquals(FileCategory.DOCUMENT, FileClassifier.classifyExtension("pdf"))
         assertEquals(FileCategory.DOCUMENT, FileClassifier.classifyExtension("docx"))
         assertEquals(FileCategory.ARCHIVE, FileClassifier.classifyExtension("zip"))

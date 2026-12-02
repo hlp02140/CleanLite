@@ -4,6 +4,24 @@ All notable changes to **CleanLite（全盘清）** will be documented in this f
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-03
+
+### Fixed
+- **修复国产系统限制「读取应用列表」导致已装应用全部误判为「已卸载残留」的问题**：新增 `InstalledAppResolver` 四层解析机制，在 vivo OriginOS / HyperOS / ColorOS 等拦截 `getInstalledApplications()` 时自动通过 Shizuku `pm list packages -s / -3 --user 0` 完整恢复主空间用户应用与系统应用清单；无 Shizuku 时自动回退桌面查询 + 单包探测，在完全受限场景下保守处理避免误标残留并新增「去授权」引导。
+- **修复应用分身列表误混入残留目录问题**：Shizuku 分身包枚举严格以 `pm list packages` 为准，不再把 `Android/data` 目录名直接视为已装分身，精确区分已装分身、系统组件与真正残留。
+- **修复应用列表与文件列表标签排版挤压**：为长包名/长应用名卡片增加弹性省略约束与单行徽章保护，修复「已卸载残留」标签竖排错位及详情页 `v已卸载残留` 文案问题，并将文件行标签升级为自适应 `FlowRow`。
+
+## [2.2.0] - 2026-12-02
+
+### Added
+- **应用分身独立全量扫描**：通过 Shizuku 自动发现系统分身空间（如 vivo/iQOO、MIUI、ColorOS 的 `999` 分身用户 `/storage/emulated/999`），全量扫描分身目录并在「全盘应用专项」中生成独立分身应用条目与专属「应用分身」筛选，支持按 `userId` 独立清理缓存与安全卸载分身而不影响主应用。
+- **后台持续扫描/查重 + 状态栏实时进度通知**：新增 `ScanForegroundService` 前台进度通知服务，全盘扫描与重复文件检测支持退回首页或切至后台继续运行，状态栏实时展示进度条并在完成后发送通知提醒。
+- **聊天记录文件专项识别与筛选**：增强对 QQ（`chatpic`/`shortvideo`/`ptt`/`QQfile_recv`/`diskcache`）、微信（`MicroMsg` 各媒体/语音/下载目录及 `.apk.1` 改名安装包）、抖音（IM 聊天缓存与下载目录）的识别，新增 `SILK`/`AMR` 语音魔数识别并在应用详情页提供一键「聊天记录文件」筛选。
+- **完整年月日日期与快捷排序栏**：全应用文件列表统一显示 `yyyy-MM-dd HH:mm` 完整修改年月日，并新增一键按「体积最大 / 最新修改 / 最早修改 / 体积最小」自由排序。
+
+### Fixed
+- **修复重复文件查重退出界面再进入时重置进度的问题**：退出查重页不再取消后台查重任务，再次进入同一查重范围无缝衔接实时进度。
+
 ## [2.1.0] - 2026-12-02
 
 ### Added

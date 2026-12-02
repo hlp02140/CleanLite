@@ -16,7 +16,8 @@ object FileClassifier {
 
     private val audioExts = setOf(
         "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "amr",
-        "ape", "alac", "mid", "midi", "aiff", "aif", "caf", "mka", "m4b", "ncm", "qmcflac", "qmc0"
+        "ape", "alac", "mid", "midi", "aiff", "aif", "caf", "mka", "m4b",
+        "ncm", "qmcflac", "qmc0", "slk", "silk", "aud", "spx"
     )
 
     private val documentExts = setOf(
@@ -35,10 +36,17 @@ object FileClassifier {
     )
 
     fun extractExtension(fileName: String): String {
-        val dot = fileName.lastIndexOf('.')
-        if (dot <= 0 || dot == fileName.lastIndex) return ""
-        val ext = fileName.substring(dot + 1)
-        return if (ext.length <= 12) ext.lowercase() else ""
+        val lower = fileName.lowercase()
+        // WeChat / QQ frequently append .1 / .tmp / .bak to received APK installers (e.g. app.apk.1)
+        if (lower.endsWith(".apk.1") || lower.endsWith(".apk.2") ||
+            lower.endsWith(".apk.tmp") || lower.endsWith(".apk.bak")
+        ) {
+            return "apk"
+        }
+        val dot = lower.lastIndexOf('.')
+        if (dot <= 0 || dot == lower.lastIndex) return ""
+        val ext = lower.substring(dot + 1)
+        return if (ext.length <= 12) ext else ""
     }
 
     fun classifyExtension(extension: String): FileCategory {

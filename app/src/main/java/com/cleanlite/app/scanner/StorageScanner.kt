@@ -59,10 +59,30 @@ class StorageScanner(
         val rootDir = getStorageRoot()
         val rootPath = rootDir.absolutePath.trimEnd('/')
         val ownPackage = appContext.packageName
-        val installedPackages = loadInstalledPackageSet()
+        val pm = appContext.packageManager
+        val user0Snapshot = InstalledAppResolver.resolveUser0(
+            context = appContext,
+            shizukuBridge = shizukuBridge,
+            allowShizuku = enableShizukuScan
+        )
+        val probeCache = HashMap<String, Boolean>(64)
+        val isUser0Installed: (String?) -> Boolean = { pkg ->
+            if (pkg == null) {
+                true
+            } else {
+                user0Snapshot.isPackageInstalled(pkg) { target ->
+                    probeCache.getOrPut(target) {
+                        InstalledAppResolver.safeGetAppInfo(pm, target) != null
+                    }
+                }
+            }
+        }
         val labelCache = HashMap<String, String?>(64)
         val packageLabelResolver: (String) -> String? = { pkg ->
-            labelCache.getOrPut(pkg) { resolveInstalledAppLabel(pkg) }
+            labelCache.getOrPut(pkg) {
+                val cachedInfo = user0Snapshot.packages[pkg]?.appInfo
+                resolveInstalledAppLabel(pkg, cachedInfo)
+            }
         }
 
         val results = ArrayList<ScannedFile>(4096)
@@ -119,7 +139,8 @@ class StorageScanner(
                     val effectiveExt = if (!magicExt.isNullOrEmpty()) magicExt else rawExt
                     val category = FileClassifier.classifyExtension(effectiveExt)
                     val attribution = FolderMapper.attribute(absPath, rootPath, packageLabelResolver)
-                    val ownerInstalled = attribution.ownerPackage == null || attribution.ownerPackage in installedPackages
+                    val ownerInstalled = isUser0Installed(attribution.ownerPackage)
+                    val isChat = ChatMediaDetector.isChatMedia(attribution.relativeDir, attribution.ownerPackage)
                     val advice = CleanAdvisor.evaluate(
                         relativeDir = attribution.relativeDir,
                         fileName = name,
@@ -145,6 +166,9 @@ class StorageScanner(
                             ownerPackage = attribution.ownerPackage,
                             ownerAppName = attribution.ownerAppName,
                             ownerInstalled = ownerInstalled,
+                            userId = 0,
+                            userLabel = "",
+                            isChatMedia = isChat,
                             advice = advice,
                             requiresShizuku = false,
                             detectedByMagic = !magicExt.isNullOrEmpty(),
@@ -171,8 +195,9 @@ class StorageScanner(
             }
         }
 
-        // Phase 2: Shizuku penetration into Android/data & Android/obb
+        // Phase 2 & 3: Shizuku penetration into Android/data, Android/obb, AND App Clone spaces (e.g. /storage/emulated/999)
         var shizukuIncluded = false
+        var clonedUsersScanned = 0
         if (enableShizukuScan && shizukuBridge.refreshStatus() == ShizukuStatus.READY) {
             coroutineContext.ensureActive()
             onProgress(
@@ -202,7 +227,8 @@ class StorageScanner(
                     val effectiveExt = if (entry.magicExtension.isNotEmpty()) entry.magicExtension else rawExt
                     val category = FileClassifier.classifyExtension(effectiveExt)
                     val attribution = FolderMapper.attribute(entry.path, rootPath, packageLabelResolver)
-                    val ownerInstalled = attribution.ownerPackage == null || attribution.ownerPackage in installedPackages
+                    val ownerInstalled = isUser0Installed(attribution.ownerPackage)
+                    val isChat = ChatMediaDetector.isChatMedia(attribution.relativeDir, attribution.ownerPackage)
                     val advice = CleanAdvisor.evaluate(
                         relativeDir = attribution.relativeDir,
                         fileName = name,
@@ -228,6 +254,9 @@ class StorageScanner(
                             ownerPackage = attribution.ownerPackage,
                             ownerAppName = attribution.ownerAppName,
                             ownerInstalled = ownerInstalled,
+                            userId = 0,
+                            userLabel = "",
+                            isChatMedia = isChat,
                             advice = advice,
                             requiresShizuku = needPrivilegedIo,
                             detectedByMagic = entry.magicExtension.isNotEmpty(),
@@ -235,6 +264,92 @@ class StorageScanner(
                         )
                     )
                     scannedBytes += entry.sizeBytes
+                }
+            }
+
+            // Phase 3: Full scan of accessible secondary / app-clone spaces (e.g., user 999 /storage/emulated/999)
+            val secondaryUsers = shizukuBridge.listSecondaryUsers()
+            for (userProfile in secondaryUsers) {
+                coroutineContext.ensureActive()
+                onProgress(
+                    ScanProgress(
+                        isScanning = true,
+                        phaseLabel = "正在全量扫描「${userProfile.label}」空间 (用户 ${userProfile.userId})...",
+                        currentPath = userProfile.storageRoot,
+                        scannedFiles = results.size,
+                        scannedBytes = scannedBytes,
+                        shizukuIncluded = true,
+                        clonedUsersScanned = clonedUsersScanned
+                    )
+                )
+
+                val cloneRecords = shizukuBridge.listPackagesForUser(userProfile.userId)
+                val cloneInstalledPkgs = if (cloneRecords.isNotEmpty()) {
+                    cloneRecords.mapTo(HashSet(cloneRecords.size)) { it.packageName }
+                } else {
+                    shizukuBridge.listUserPackages(userProfile.userId)
+                }
+                val cloneEntries = shizukuBridge.scanProtectedDirs(
+                    listOf(userProfile.storageRoot),
+                    includeHidden
+                )
+                if (cloneEntries.isNotEmpty()) {
+                    shizukuIncluded = true
+                    clonedUsersScanned++
+                    for (entry in cloneEntries) {
+                        coroutineContext.ensureActive()
+                        if (!seenPaths.add(entry.path)) continue
+                        val name = entry.path.substringAfterLast('/')
+                        val rawExt = FileClassifier.extractExtension(name)
+                        val effectiveExt = if (entry.magicExtension.isNotEmpty()) entry.magicExtension else rawExt
+                        val category = FileClassifier.classifyExtension(effectiveExt)
+                        val attribution = FolderMapper.attribute(
+                            absolutePath = entry.path,
+                            storageRoot = userProfile.storageRoot,
+                            packageLabelResolver = packageLabelResolver,
+                            userId = userProfile.userId,
+                            userLabel = userProfile.label
+                        )
+                        val ownerInstalled = attribution.ownerPackage == null ||
+                            attribution.ownerPackage in cloneInstalledPkgs ||
+                            (cloneInstalledPkgs.isEmpty() && isUser0Installed(attribution.ownerPackage))
+                        val isChat = ChatMediaDetector.isChatMedia(attribution.relativeDir, attribution.ownerPackage)
+                        val advice = CleanAdvisor.evaluate(
+                            relativeDir = attribution.relativeDir,
+                            fileName = name,
+                            extension = effectiveExt,
+                            category = category,
+                            ownerPackage = attribution.ownerPackage,
+                            ownerAppName = attribution.ownerAppName,
+                            ownerInstalled = ownerInstalled,
+                            detectedByMagic = entry.magicExtension.isNotEmpty()
+                        )
+
+                        results.add(
+                            ScannedFile(
+                                path = entry.path,
+                                name = name,
+                                extension = effectiveExt,
+                                sizeBytes = entry.sizeBytes,
+                                lastModifiedMs = entry.lastModifiedMs,
+                                category = category,
+                                relativeDir = attribution.relativeDir,
+                                areaKey = attribution.areaKey,
+                                areaLabel = attribution.areaLabel,
+                                ownerPackage = attribution.ownerPackage,
+                                ownerAppName = attribution.ownerAppName,
+                                ownerInstalled = ownerInstalled,
+                                userId = userProfile.userId,
+                                userLabel = userProfile.label,
+                                isChatMedia = isChat,
+                                advice = advice,
+                                requiresShizuku = true,
+                                detectedByMagic = entry.magicExtension.isNotEmpty(),
+                                isHidden = attribution.isHidden
+                            )
+                        )
+                        scannedBytes += entry.sizeBytes
+                    }
                 }
             }
         }
@@ -248,7 +363,8 @@ class StorageScanner(
                 currentPath = "",
                 scannedFiles = results.size,
                 scannedBytes = scannedBytes,
-                shizukuIncluded = shizukuIncluded
+                shizukuIncluded = shizukuIncluded,
+                clonedUsersScanned = clonedUsersScanned
             )
         )
         results
@@ -314,10 +430,18 @@ class StorageScanner(
         )
     }
 
-    suspend fun deleteAppExternalDirs(packageName: String, cacheOnly: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            val rootPath = getStorageRoot().absolutePath.trimEnd('/')
-            var deleted = false
+    suspend fun deleteAppExternalDirs(
+        packageName: String,
+        userId: Int = 0,
+        cacheOnly: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val rootPath = if (userId == 0) {
+            getStorageRoot().absolutePath.trimEnd('/')
+        } else {
+            "/storage/emulated/$userId"
+        }
+        var deleted = false
+        if (userId == 0) {
             val dirs = if (cacheOnly) {
                 listOf(
                     File("$rootPath/Android/data/$packageName/cache"),
@@ -335,27 +459,22 @@ class StorageScanner(
                     deleted = true
                 }
             }
-            if (shizukuBridge.refreshStatus() == ShizukuStatus.READY) {
-                if (shizukuBridge.deleteAppExternalDirs(rootPath, packageName, cacheOnly)) {
-                    deleted = true
-                }
+        }
+        if (shizukuBridge.refreshStatus() == ShizukuStatus.READY) {
+            if (shizukuBridge.deleteAppExternalDirs(rootPath, packageName, cacheOnly)) {
+                deleted = true
             }
-            deleted
         }
-
-    private fun loadInstalledPackageSet(): Set<String> {
-        return try {
-            appContext.packageManager.getInstalledApplications(0)
-                .mapTo(HashSet(256)) { it.packageName }
-        } catch (_: Throwable) {
-            emptySet()
-        }
+        deleted
     }
 
-    private fun resolveInstalledAppLabel(packageName: String): String? {
+    private fun resolveInstalledAppLabel(
+        packageName: String,
+        cachedInfo: android.content.pm.ApplicationInfo? = null
+    ): String? {
         return try {
             val pm = appContext.packageManager
-            val appInfo = pm.getApplicationInfo(packageName, 0)
+            val appInfo = cachedInfo ?: pm.getApplicationInfo(packageName, 0)
             pm.getApplicationLabel(appInfo)?.toString()?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             null

@@ -54,4 +54,19 @@ class FolderMapperTest {
         val rootFile = FolderMapper.attribute("$root/notes.txt", root)
         assertEquals("内部存储根目录", rootFile.areaLabel)
     }
+
+    @Test
+    fun attribute_separatesClonedUserAppsIndependently() {
+        val cloneRoot = "/storage/emulated/999"
+        val cloneWx = FolderMapper.attribute(
+            absolutePath = "$cloneRoot/Android/data/com.tencent.mm/MicroMsg/Download/a.pdf",
+            storageRoot = cloneRoot,
+            userId = 999,
+            userLabel = "应用分身"
+        )
+        assertEquals("u999:android_data:com.tencent.mm", cloneWx.areaKey)
+        assertEquals("应用分身 · 微信 · 应用数据", cloneWx.areaLabel)
+        assertEquals("微信 (分身)", cloneWx.ownerAppName)
+        assertEquals("com.tencent.mm", cloneWx.ownerPackage)
+    }
 }

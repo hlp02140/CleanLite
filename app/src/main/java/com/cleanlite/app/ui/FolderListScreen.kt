@@ -37,8 +37,8 @@ fun FolderListScreen(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onBack: () -> Unit,
-    onOpenFolder: (String, String) -> Unit,
-    onOpenInFileManager: (String) -> Unit
+    onOpenFolder: (String, String, Int) -> Unit,
+    onOpenInFileManager: (String, Int) -> Unit
 ) {
     val filtered = remember(folders, searchQuery) {
         val q = searchQuery.trim()
@@ -106,8 +106,8 @@ fun FolderListScreen(
                 FolderAreaCard(
                     folder = folder,
                     ratio = (folder.totalBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.03f, 1f),
-                    onClick = { onOpenFolder(folder.areaKey, folder.areaLabel) },
-                    onOpenInFileManager = { onOpenInFileManager(folder.sampleRelativeDir) }
+                    onClick = { onOpenFolder(folder.areaKey, folder.areaLabel, folder.userId) },
+                    onOpenInFileManager = { onOpenInFileManager(folder.sampleRelativeDir, folder.userId) }
                 )
             }
         }

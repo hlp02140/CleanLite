@@ -78,12 +78,13 @@ fun HomeScreen(
     onToggleIncludeHidden: (Boolean) -> Unit,
     onToggleEnableShizuku: (Boolean) -> Unit,
     onOpenCategory: (FileCategory) -> Unit,
-    onOpenFolder: (String, String) -> Unit,
+    onOpenFolder: (String, String, Int) -> Unit,
     onOpenAllFolders: () -> Unit,
     onOpenDuplicates: () -> Unit,
+    onResumeRunningDuplicates: () -> Unit,
     onOpenAppList: () -> Unit,
     onOpenStorageAnalysis: () -> Unit,
-    onOpenFolderInFileManager: (String) -> Unit
+    onOpenFolderInFileManager: (String, Int) -> Unit
 ) {
     val primaryCategories = state.categorySummaries.filter { it.category != FileCategory.OTHER }
     val otherSummary = state.categorySummaries.firstOrNull { it.category == FileCategory.OTHER }
@@ -153,20 +154,87 @@ fun HomeScreen(
                 )
             }
 
+            if (state.duplicateProgress.isScanning) {
+                item {
+                    val dupTitle = state.duplicateScopeTitle?.let { "正在后台查重「$it」" } ?: "正在后台查重全盘重复文件"
+                    val dp = state.duplicateProgress
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onResumeRunningDuplicates),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = dupTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "点击查看进度 →",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (dp.totalCandidates > 0) {
+                                val ratio = (dp.processedCandidates.toFloat() / dp.totalCandidates.toFloat()).coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { ratio },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                )
+                                Text(
+                                    text = "${dp.phaseLabel} (${dp.processedCandidates} / ${dp.totalCandidates})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp))
+                                Text(
+                                    text = dp.phaseLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
-                val fullDupDone = state.hasCompletedDuplicateScan && state.duplicateScopePackage == null
+                val fullDupDone = state.hasCompletedDuplicateScan && state.duplicateScopeKey == null
                 val dupRedundant = if (fullDupDone) state.duplicateGroups.sumOf { it.redundantCount } else 0
                 val dupReclaim = if (fullDupDone) state.duplicateGroups.sumOf { it.reclaimableBytes } else 0L
                 val dupSubtitle = when {
+                    state.duplicateProgress.isScanning && state.duplicateScopeKey == null ->
+                        "后台查重中 (${state.duplicateProgress.processedCandidates}/${state.duplicateProgress.totalCandidates})"
                     fullDupDone && dupRedundant > 0 ->
                         "$dupRedundant 个重复 · 可省 ${Formatters.formatBytes(dupReclaim)}"
                     fullDupDone -> "未发现重复文件"
                     state.hasCompletedScan -> "图片/视频/文档一键查重"
                     else -> "先扫描后一键查重"
                 }
+                val cloneCount = state.appInventory.count { it.isClone }
                 val residualCount = state.appInventory.count { !it.isInstalled }
                 val activeApps = state.appInventory.count { it.fileCount > 0 }
                 val appSubtitle = when {
+                    cloneCount > 0 -> "$activeApps 应用 · 含 $cloneCount 个分身"
                     residualCount > 0 -> "$activeApps 个应用有文件 · $residualCount 残留"
                     activeApps > 0 -> "$activeApps 个应用产生文件"
                     else -> "按软件查文件 · 清缓存/卸载"
@@ -263,8 +331,8 @@ fun HomeScreen(
                     FolderAreaCard(
                         folder = folder,
                         ratio = (folder.totalBytes.toFloat() / maxFolderBytes.toFloat()).coerceIn(0.03f, 1f),
-                        onClick = { onOpenFolder(folder.areaKey, folder.areaLabel) },
-                        onOpenInFileManager = { onOpenFolderInFileManager(folder.sampleRelativeDir) }
+                        onClick = { onOpenFolder(folder.areaKey, folder.areaLabel, folder.userId) },
+                        onOpenInFileManager = { onOpenFolderInFileManager(folder.sampleRelativeDir, folder.userId) }
                     )
                 }
             }
@@ -411,10 +479,13 @@ private fun StorageScanCard(
                 }
 
                 if (state.hasCompletedScan) {
-                    val scopeTip = if (state.scanProgress.shizukuIncluded) {
-                        "本次已包含 Shizuku 穿透 Android/data 目录"
-                    } else {
-                        "本次已扫描内部存储全部常规与隐藏目录"
+                    val scopeTip = when {
+                        state.scanProgress.clonedUsersScanned > 0 ->
+                            "本次已包含 Shizuku 穿透 Android/data 及 ${state.scanProgress.clonedUsersScanned} 个应用分身空间"
+                        state.scanProgress.shizukuIncluded ->
+                            "本次已包含 Shizuku 穿透 Android/data 目录"
+                        else ->
+                            "本次已扫描内部存储全部常规与隐藏目录"
                     }
                     Text(
                         text = scopeTip,

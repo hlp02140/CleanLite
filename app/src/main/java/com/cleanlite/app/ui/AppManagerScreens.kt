@@ -90,20 +90,23 @@ import com.cleanlite.app.vm.AppFilterMode
 fun AppListScreen(
     apps: List<AppStorageEntry>,
     isLoading: Boolean,
+    isAppListRestricted: Boolean,
     hasCompletedFullScan: Boolean,
     filterMode: AppFilterMode,
     searchQuery: String,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onRequestAppListPermission: () -> Unit,
     onSelectFilter: (AppFilterMode) -> Unit,
     onSearchChange: (String) -> Unit,
     onOpenApp: (String) -> Unit,
-    onOpenFolder: (String) -> Unit
+    onOpenFolder: (String, Int) -> Unit
 ) {
     val modeCounts = remember(apps) {
         mapOf(
             AppFilterMode.HAS_FILES to apps.count { it.fileCount > 0 },
-            AppFilterMode.USER_APPS to apps.count { it.isInstalled && !it.isSystemApp },
+            AppFilterMode.CLONE_APPS to apps.count { it.isClone && it.isInstalled && !it.isSystemApp },
+            AppFilterMode.USER_APPS to apps.count { it.isInstalled && !it.isSystemApp && !it.isClone },
             AppFilterMode.SYSTEM_APPS to apps.count { it.isInstalled && it.isSystemApp },
             AppFilterMode.RESIDUAL_ONLY to apps.count { !it.isInstalled }
         )
@@ -113,13 +116,15 @@ fun AppListScreen(
         apps.filter { entry ->
             val matchMode = when (filterMode) {
                 AppFilterMode.HAS_FILES -> entry.fileCount > 0
-                AppFilterMode.USER_APPS -> entry.isInstalled && !entry.isSystemApp
+                AppFilterMode.CLONE_APPS -> entry.isClone && entry.isInstalled && !entry.isSystemApp
+                AppFilterMode.USER_APPS -> entry.isInstalled && !entry.isSystemApp && !entry.isClone
                 AppFilterMode.SYSTEM_APPS -> entry.isInstalled && entry.isSystemApp
                 AppFilterMode.RESIDUAL_ONLY -> !entry.isInstalled
             }
             val matchQuery = if (q.isEmpty()) true else {
                 entry.appName.contains(q, ignoreCase = true) ||
-                    entry.packageName.contains(q, ignoreCase = true)
+                    entry.packageName.contains(q, ignoreCase = true) ||
+                    entry.userLabel.contains(q, ignoreCase = true)
             }
             matchMode && matchQuery
         }
@@ -159,6 +164,50 @@ fun AppListScreen(
                 containerColor = MaterialTheme.colorScheme.background
             )
         )
+
+        if (isAppListRestricted) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFEF3C7)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = Color(0xFFB45309),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "系统限制了「读取应用列表」权限，部分已装应用未能完整列出；可授权或开启 Shizuku 恢复完整扫描。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF78350F),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(
+                        onClick = onRequestAppListPermission,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "去授权",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFB45309),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
 
         if (!hasCompletedFullScan) {
             Surface(
@@ -247,11 +296,11 @@ fun AppListScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filteredApps, key = { it.packageName }) { entry ->
+                items(filteredApps, key = { it.appKey }) { entry ->
                     AppEntryCard(
                         entry = entry,
-                        onClick = { onOpenApp(entry.packageName) },
-                        onOpenDir = entry.primaryRelativeDir?.let { dir -> { onOpenFolder(dir) } }
+                        onClick = { onOpenApp(entry.appKey) },
+                        onOpenDir = entry.primaryRelativeDir?.let { dir -> { onOpenFolder(dir, entry.userId) } }
                     )
                 }
             }
@@ -287,6 +336,7 @@ private fun AppEntryCard(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -295,8 +345,25 @@ private fun AppEntryCard(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (entry.isClone) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = Color(0xFFF3E8FF)
+                            ) {
+                                Text(
+                                    text = entry.userLabel.ifBlank { "分身" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF6B21A8),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         if (!entry.isInstalled) {
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
@@ -306,6 +373,8 @@ private fun AppEntryCard(
                                     text = "已卸载残留",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFFB91C1C),
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
                             }
@@ -318,6 +387,8 @@ private fun AppEntryCard(
                                     text = "系统",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
@@ -332,16 +403,22 @@ private fun AppEntryCard(
                     )
                 }
 
+                Spacer(Modifier.width(8.dp))
+
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = Formatters.formatBytes(entry.totalFileBytes),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         color = if (entry.totalFileBytes > 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = "${entry.fileCount} 个文件",
                         style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -388,6 +465,8 @@ private fun AppEntryCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
                                 color = Color(0xFF047857),
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -408,6 +487,9 @@ fun AppDetailScreen(
     groupByFolder: Boolean,
     activeCategoryKey: String?,
     activeRiskFilter: RiskLevel?,
+    activeChatOnly: Boolean,
+    isDuplicateScanningThisApp: Boolean,
+    duplicateProgressText: String,
     selectedPaths: Set<String>,
     onBack: () -> Unit,
     onSearchChange: (String) -> Unit,
@@ -415,52 +497,62 @@ fun AppDetailScreen(
     onToggleGroupByFolder: () -> Unit,
     onSelectCategoryChip: (String?) -> Unit,
     onSelectRiskFilter: (RiskLevel?) -> Unit,
+    onToggleChatOnly: () -> Unit,
     onToggleSelect: (String) -> Unit,
     onToggleSelectBatch: (Collection<String>) -> Unit,
     onClearSelection: () -> Unit,
     onOpenPreview: (ScannedFile) -> Unit,
-    onOpenFolder: (String) -> Unit,
+    onOpenFolder: (String, Int) -> Unit,
     onCleanCache: () -> Unit,
     onOpenSystemSettings: () -> Unit,
     onDeepUninstall: () -> Unit,
     onCheckDuplicates: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
-    val appFiles = remember(allFiles, appEntry.packageName) {
-        allFiles.filter { it.ownerPackage == appEntry.packageName }
+    val appFiles = remember(allFiles, appEntry.appKey) {
+        allFiles.filter { it.ownerAppKey == appEntry.appKey }
     }
 
-    val categoryChips = remember(appFiles) {
-        appFiles.groupBy { it.category }
+    val chatFilesCount = remember(appFiles) { appFiles.count { it.isChatMedia } }
+    val chatFilesBytes = remember(appFiles) { appFiles.asSequence().filter { it.isChatMedia }.sumOf { it.sizeBytes } }
+
+    val categoryChips = remember(appFiles, activeChatOnly) {
+        val base = if (activeChatOnly) appFiles.filter { it.isChatMedia } else appFiles
+        base.groupBy { it.category }
             .map { (cat, list) -> Triple(cat.name, cat.displayName, list.sumOf { it.sizeBytes }) }
             .sortedByDescending { it.third }
     }
 
-    val visibleFiles = remember(appFiles, activeCategoryKey, activeRiskFilter, searchQuery, sortOption) {
+    val visibleFiles = remember(appFiles, activeCategoryKey, activeRiskFilter, activeChatOnly, searchQuery, sortOption) {
         val q = searchQuery.trim()
         val filtered = appFiles.filter { file ->
+            val matchChat = !activeChatOnly || file.isChatMedia
             val matchCat = activeCategoryKey == null || file.category.name == activeCategoryKey
             val matchRisk = activeRiskFilter == null || file.advice.level == activeRiskFilter
             val matchQuery = if (q.isEmpty()) true else {
                 file.name.contains(q, ignoreCase = true) ||
                     file.relativeDir.contains(q, ignoreCase = true)
             }
-            matchCat && matchRisk && matchQuery
+            matchChat && matchCat && matchRisk && matchQuery
         }
         when (sortOption) {
             SortOption.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            SortOption.SIZE_ASC -> filtered.sortedBy { it.sizeBytes }
             SortOption.TIME_DESC -> filtered.sortedByDescending { it.lastModifiedMs }
+            SortOption.TIME_ASC -> filtered.sortedBy { it.lastModifiedMs }
             SortOption.NAME_ASC -> filtered.sortedBy { it.name.lowercase() }
         }
     }
 
     val groupedDirs = remember(visibleFiles, groupByFolder) {
         if (!groupByFolder) emptyList()
-        else visibleFiles.groupBy { it.relativeDir }
-            .map { (dir, list) ->
+        else visibleFiles.groupBy { "${it.userId}:${it.relativeDir}" }
+            .map { (_, list) ->
+                val first = list.first()
                 DirectoryGroup(
-                    relativeDir = dir,
-                    areaLabel = list.first().areaLabel,
+                    relativeDir = first.relativeDir,
+                    areaLabel = first.areaLabel,
+                    userId = first.userId,
                     files = list,
                     totalBytes = list.sumOf { it.sizeBytes }
                 )
@@ -505,7 +597,7 @@ fun AppDetailScreen(
             actions = {
                 val primaryDir = appEntry.primaryRelativeDir
                 if (primaryDir != null) {
-                    IconButton(onClick = { onOpenFolder(primaryDir) }) {
+                    IconButton(onClick = { onOpenFolder(primaryDir, appEntry.userId) }) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = "在文件管理中打开目录")
                     }
                 }
@@ -564,13 +656,42 @@ fun AppDetailScreen(
                             AppIconBox(appEntry.packageName, appEntry.isInstalled, 48)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = appEntry.appName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (appEntry.isClone) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xFFF3E8FF)
+                                        ) {
+                                            Text(
+                                                text = appEntry.userLabel.ifBlank { "应用分身" },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF6B21A8),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                val metaLine = when {
+                                    !appEntry.isInstalled -> "${appEntry.packageName} · 已卸载残留"
+                                    appEntry.versionName.isNotEmpty() -> "${appEntry.packageName} · v${appEntry.versionName}"
+                                    else -> appEntry.packageName
+                                }
                                 Text(
-                                    text = appEntry.appName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${appEntry.packageName}${if (appEntry.versionName.isNotEmpty()) " · v${appEntry.versionName}" else ""}",
+                                    text = metaLine,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -663,13 +784,25 @@ fun AppDetailScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "检测 ${appEntry.appName} 内的重复图片 / 视频 / 文档并清理",
+                                    text = if (isDuplicateScanningThisApp) {
+                                        "后台查重进行中：$duplicateProgressText · 点击查看"
+                                    } else {
+                                        "检测 ${appEntry.appName} 内的重复图片 / 视频 / 文档并清理"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+
+                        if (appEntry.packageName == "com.tencent.mm") {
+                            Text(
+                                text = "说明：新版微信将部分加密聊天原图存放在系统 /data/user/0 受保护区（需 Root 方可访问）；当前已完整扫描微信及分身全部可访问的 MicroMsg、相册与下载聊天目录。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -694,22 +827,48 @@ fun AppDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (categoryChips.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (chatFilesCount > 0) {
                             item {
                                 FilterChip(
-                                    selected = activeCategoryKey == null,
-                                    onClick = { onSelectCategoryChip(null) },
-                                    label = { Text("全部 (${appFiles.size})") }
+                                    selected = activeChatOnly,
+                                    onClick = onToggleChatOnly,
+                                    label = {
+                                        Text("聊天记录文件 ($chatFilesCount · ${Formatters.formatBytes(chatFilesBytes)})")
+                                    }
                                 )
                             }
-                            items(categoryChips, key = { it.first }) { (key, label, bytes) ->
-                                FilterChip(
-                                    selected = activeCategoryKey == key,
-                                    onClick = { onSelectCategoryChip(key) },
-                                    label = { Text("$label · ${Formatters.formatBytes(bytes)}") }
-                                )
-                            }
+                        }
+                        item {
+                            FilterChip(
+                                selected = activeCategoryKey == null,
+                                onClick = { onSelectCategoryChip(null) },
+                                label = { Text("全部 (${if (activeChatOnly) chatFilesCount else appFiles.size})") }
+                            )
+                        }
+                        items(categoryChips, key = { it.first }) { (key, label, bytes) ->
+                            FilterChip(
+                                selected = activeCategoryKey == key,
+                                onClick = { onSelectCategoryChip(key) },
+                                label = { Text("$label · ${Formatters.formatBytes(bytes)}") }
+                            )
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(
+                            listOf(
+                                SortOption.SIZE_DESC to "体积最大",
+                                SortOption.TIME_DESC to "最新修改",
+                                SortOption.TIME_ASC to "最早修改",
+                                SortOption.SIZE_ASC to "体积最小"
+                            )
+                        ) { (opt, label) ->
+                            FilterChip(
+                                selected = sortOption == opt,
+                                onClick = { onSortChange(opt) },
+                                label = { Text(label) }
+                            )
                         }
                     }
 
@@ -753,13 +912,13 @@ fun AppDetailScreen(
                 }
             } else if (groupByFolder) {
                 groupedDirs.forEach { group ->
-                    item(key = "hdr:${group.relativeDir}") {
+                    item(key = "hdr:${group.userId}:${group.relativeDir}") {
                         val groupPaths = remember(group.files) { group.files.map { it.path } }
                         DirectoryGroupHeader(
                             group = group,
                             allSelected = groupPaths.all { it in selectedPaths },
                             onToggleSelectGroup = { onToggleSelectBatch(groupPaths) },
-                            onOpenFolder = { onOpenFolder(group.relativeDir) }
+                            onOpenFolder = { onOpenFolder(group.relativeDir, group.userId) }
                         )
                     }
                     items(group.files, key = { it.path }) { file ->
@@ -876,6 +1035,9 @@ fun AppActionConfirmDialog(
             val sharedBytes = remember(action.sharedMediaFiles) { action.sharedMediaFiles.sumOf { it.sizeBytes } }
             val modeText = if (!action.app.isInstalled) {
                 "该应用已卸载，确认后将彻底删除其遗留在 Android/data 与 Android/obb 中的全部残留数据。"
+            } else if (action.app.isClone && shizukuStatus == ShizukuStatus.READY) {
+                val spaceName = action.app.userLabel.ifBlank { "应用分身" }
+                "仅清理「$spaceName」空间内的外部数据缓存（${action.externalDataFiles.size} 项 · ${Formatters.formatBytes(extBytes)}），并通过 Shizuku 卸载该分身应用，不会影响主空间的主应用数据。"
             } else if (shizukuStatus == ShizukuStatus.READY) {
                 "将先清空 Android/data 与 Android/obb 中的外部数据缓存（${action.externalDataFiles.size} 项 · ${Formatters.formatBytes(extBytes)}），随后通过 Shizuku 彻底卸载该应用（同时清除应用内部私有数据）。"
             } else {

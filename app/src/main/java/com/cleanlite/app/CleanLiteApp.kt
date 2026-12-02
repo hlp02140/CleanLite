@@ -30,7 +30,7 @@ class CleanLiteApp : Application(), ImageLoaderFactory {
         shizukuBridge = ShizukuBridge(this).also { it.init() }
         storageScanner = StorageScanner(this, shizukuBridge)
         duplicateScanner = DuplicateScanner(shizukuBridge)
-        appInventoryScanner = AppInventoryScanner(this)
+        appInventoryScanner = AppInventoryScanner(this, shizukuBridge)
     }
 
     override fun newImageLoader(): ImageLoader {

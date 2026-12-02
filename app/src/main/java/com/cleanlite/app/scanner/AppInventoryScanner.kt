@@ -7,58 +7,63 @@ import com.cleanlite.app.model.AppStorageEntry
 import com.cleanlite.app.model.FileCategory
 import com.cleanlite.app.model.RiskLevel
 import com.cleanlite.app.model.ScannedFile
+import com.cleanlite.app.model.ShizukuStatus
+import com.cleanlite.app.shizuku.ShizukuBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/**
- * Scans all installed applications and correlates them with every scanned file on storage
- * (including uninstalled residual folders inside Android/data and Android/obb).
- */
-class AppInventoryScanner(private val appContext: Context) {
+data class AppInventoryResult(
+    val entries: List<AppStorageEntry>,
+    val isAppListRestricted: Boolean
+)
 
-    suspend fun buildAppInventory(allFiles: List<ScannedFile>): List<AppStorageEntry> =
+/**
+ * Scans all installed applications (user 0) AND independent cloned applications
+ * in secondary user profiles (e.g. user 999) via Shizuku, correlating each app
+ * with all files & chat media it generated on storage.
+ */
+class AppInventoryScanner(
+    private val appContext: Context,
+    private val shizukuBridge: ShizukuBridge
+) {
+
+    suspend fun buildAppInventory(allFiles: List<ScannedFile>): AppInventoryResult =
         withContext(Dispatchers.IO) {
             val pm = appContext.packageManager
-            val installedApps = try {
-                pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            } catch (_: Throwable) {
-                emptyList()
-            }
-
-            val filesByPackage = allFiles
+            val filesByAppKey = allFiles
                 .asSequence()
-                .filter { !it.ownerPackage.isNullOrBlank() }
-                .groupBy { it.ownerPackage!! }
+                .filter { !it.ownerAppKey.isNullOrBlank() }
+                .groupBy { it.ownerAppKey!! }
 
-            val entries = ArrayList<AppStorageEntry>(installedApps.size + 16)
-            val seenPackages = HashSet<String>(installedApps.size + 16)
+            val diskOwnerPackages = allFiles
+                .asSequence()
+                .mapNotNull { it.ownerPackage }
+                .toHashSet()
 
-            for (appInfo in installedApps) {
-                val pkg = appInfo.packageName
-                seenPackages.add(pkg)
+            val shizukuReady = shizukuBridge.refreshStatus() == ShizukuStatus.READY
+            val user0Snapshot = InstalledAppResolver.resolveUser0(
+                context = appContext,
+                shizukuBridge = shizukuBridge,
+                allowShizuku = shizukuReady,
+                candidatePackages = diskOwnerPackages
+            )
+            val installedByPkg = user0Snapshot.packages
 
-                // Any app residing on the system partition (including updated system apps) is a system app
-                val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                    (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-                val appFiles = filesByPackage[pkg].orEmpty()
+            val entries = ArrayList<AppStorageEntry>(installedByPkg.size + 32)
+            val seenAppKeys = HashSet<String>(installedByPkg.size + 32)
 
-                val label = FolderMapper.knownPackages[pkg]
-                    ?: try {
-                        pm.getApplicationLabel(appInfo)?.toString()?.takeIf { it.isNotBlank() }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    ?: pkg
+            // 1. Main space (user 0) installed apps
+            for ((pkg, meta) in installedByPkg) {
+                val appKey = "0:$pkg"
+                seenAppKeys.add(appKey)
 
-                val versionName = try {
-                    pm.getPackageInfo(pkg, 0).versionName ?: ""
-                } catch (_: Throwable) {
-                    ""
-                }
-
+                val appInfo = meta.appInfo
+                val appFiles = filesByAppKey[appKey].orEmpty()
+                val label = resolveLabel(pm, pkg, appInfo)
+                val versionName = resolveVersion(pm, pkg)
                 val apkSize = try {
-                    appInfo.sourceDir?.let { File(it).length() } ?: 0L
+                    appInfo?.sourceDir?.let { File(it).length() } ?: 0L
                 } catch (_: Throwable) {
                     0L
                 }
@@ -66,9 +71,11 @@ class AppInventoryScanner(private val appContext: Context) {
                 entries.add(
                     assembleEntry(
                         packageName = pkg,
+                        userId = 0,
+                        userLabel = "",
                         appName = label,
                         versionName = versionName,
-                        isSystemApp = isSystem,
+                        isSystemApp = meta.isSystemApp,
                         isInstalled = true,
                         apkSizeBytes = apkSize,
                         files = appFiles
@@ -76,32 +83,120 @@ class AppInventoryScanner(private val appContext: Context) {
                 )
             }
 
-            // Include uninstalled residual apps found in Android/data, Android/obb, Android/media
-            for ((pkg, residualFiles) in filesByPackage) {
-                if (pkg in seenPackages) continue
-                val appName = FolderMapper.knownPackages[pkg] ?: pkg
+            // 2. Cloned / Secondary User Apps (e.g. user 999 应用分身) via Shizuku
+            val secondaryUserLabels = HashMap<Int, String>()
+            if (shizukuReady) {
+                val secondaryUsers = shizukuBridge.listSecondaryUsers()
+                for (profile in secondaryUsers) {
+                    secondaryUserLabels[profile.userId] = profile.label
+                    val cloneRecords = shizukuBridge.listPackagesForUser(profile.userId)
+                    val recordsToUse = if (cloneRecords.isNotEmpty()) {
+                        cloneRecords
+                    } else {
+                        shizukuBridge.listUserPackages(profile.userId).map {
+                            ShizukuPackageRecord(
+                                packageName = it,
+                                isSystemApp = installedByPkg[it]?.isSystemApp == true
+                            )
+                        }
+                    }
+
+                    for (rec in recordsToUse) {
+                        val pkg = rec.packageName
+                        val appKey = "${profile.userId}:$pkg"
+                        if (!seenAppKeys.add(appKey)) continue
+                        val mainMeta = installedByPkg[pkg]
+                        val mainAppInfo = mainMeta?.appInfo
+                        val isSystem = mainMeta?.isSystemApp ?: rec.isSystemApp
+                        val cloneFiles = filesByAppKey[appKey].orEmpty()
+                        // Skip system stubs inside clone profile unless they actually hold files
+                        if (isSystem && cloneFiles.isEmpty()) continue
+
+                        val baseLabel = resolveLabel(pm, pkg, mainAppInfo)
+                        val versionName = resolveVersion(pm, pkg)
+                        entries.add(
+                            assembleEntry(
+                                packageName = pkg,
+                                userId = profile.userId,
+                                userLabel = profile.label,
+                                appName = "$baseLabel (分身)",
+                                versionName = versionName,
+                                isSystemApp = isSystem,
+                                isInstalled = true,
+                                apkSizeBytes = 0L,
+                                files = cloneFiles
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 3. Uninstalled residual apps (or clone folders detected during scan)
+            for ((appKey, residualFiles) in filesByAppKey) {
+                if (appKey in seenAppKeys) continue
+                val sample = residualFiles.first()
+                val pkg = sample.ownerPackage ?: continue
+                val uid = sample.userId
+                val uLabel = sample.userLabel.ifBlank { secondaryUserLabels[uid].orEmpty() }
+                val mainMeta = installedByPkg[pkg]
+                val baseName = resolveLabel(pm, pkg, mainMeta?.appInfo)
+                val displayName = if (uid == 0) baseName else "$baseName (分身)"
+                // Under total OEM restriction without Shizuku, avoid falsely marking user-0 apps as uninstalled residuals
+                val treatInstalled = when {
+                    uid != 0 -> sample.ownerInstalled
+                    !user0Snapshot.canVerifyResiduals -> true
+                    else -> false
+                }
                 entries.add(
                     assembleEntry(
                         packageName = pkg,
-                        appName = appName,
-                        versionName = "已卸载残留",
-                        isSystemApp = false,
-                        isInstalled = false,
+                        userId = uid,
+                        userLabel = uLabel,
+                        appName = displayName,
+                        versionName = if (treatInstalled) resolveVersion(pm, pkg) else "已卸载残留",
+                        isSystemApp = mainMeta?.isSystemApp == true,
+                        isInstalled = treatInstalled,
                         apkSizeBytes = 0L,
                         files = residualFiles
                     )
                 )
             }
 
-            entries.sortedWith(
+            val sorted = entries.sortedWith(
                 compareByDescending<AppStorageEntry> { it.totalFileBytes }
                     .thenByDescending { it.fileCount }
                     .thenByDescending { it.apkSizeBytes }
             )
+            AppInventoryResult(
+                entries = sorted,
+                isAppListRestricted = user0Snapshot.isAppListRestricted
+            )
         }
+
+    private fun resolveLabel(pm: PackageManager, pkg: String, appInfo: ApplicationInfo?): String {
+        FolderMapper.knownPackages[pkg]?.let { return it }
+        val resolvedInfo = appInfo ?: InstalledAppResolver.safeGetAppInfo(pm, pkg)
+        if (resolvedInfo != null) {
+            try {
+                pm.getApplicationLabel(resolvedInfo)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {
+            }
+        }
+        return pkg
+    }
+
+    private fun resolveVersion(pm: PackageManager, pkg: String): String {
+        return try {
+            pm.getPackageInfo(pkg, 0).versionName ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
 
     private fun assembleEntry(
         packageName: String,
+        userId: Int,
+        userLabel: String,
         appName: String,
         versionName: String,
         isSystemApp: Boolean,
@@ -110,6 +205,8 @@ class AppInventoryScanner(private val appContext: Context) {
         files: List<ScannedFile>
     ): AppStorageEntry {
         var totalBytes = 0L
+        var chatCount = 0
+        var chatBytes = 0L
         var safeCount = 0
         var safeBytes = 0L
         val catCounts = HashMap<FileCategory, Int>()
@@ -119,6 +216,10 @@ class AppInventoryScanner(private val appContext: Context) {
 
         for (file in files) {
             totalBytes += file.sizeBytes
+            if (file.isChatMedia) {
+                chatCount++
+                chatBytes += file.sizeBytes
+            }
             if (file.advice.level == RiskLevel.SAFE_CLEAN) {
                 safeCount++
                 safeBytes += file.sizeBytes
@@ -140,6 +241,8 @@ class AppInventoryScanner(private val appContext: Context) {
 
         return AppStorageEntry(
             packageName = packageName,
+            userId = userId,
+            userLabel = userLabel,
             appName = appName,
             versionName = versionName,
             isSystemApp = isSystemApp,
@@ -147,6 +250,8 @@ class AppInventoryScanner(private val appContext: Context) {
             apkSizeBytes = apkSizeBytes,
             fileCount = files.size,
             totalFileBytes = totalBytes,
+            chatFileCount = chatCount,
+            chatFileBytes = chatBytes,
             safeCleanCount = safeCount,
             safeCleanBytes = safeBytes,
             categoryCounts = catCounts,

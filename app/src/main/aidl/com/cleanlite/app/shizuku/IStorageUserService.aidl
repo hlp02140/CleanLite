@@ -16,4 +16,12 @@ interface IStorageUserService {
     boolean deleteAppExternalDirs(String storageRoot, String packageName, boolean cacheOnly) = 5;
 
     int uninstallPackage(String packageName) = 6;
+
+    String[] listSecondaryUsers() = 7;
+
+    String[] listUserPackages(int userId) = 8;
+
+    int uninstallPackageForUser(String packageName, int userId) = 9;
+
+    String[] listPackagesForUser(int userId) = 10;
 }

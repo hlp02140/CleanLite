@@ -22,6 +22,7 @@ class StorageUserService : IStorageUserService.Stub {
 
     companion object {
         private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
+        private val USER_INFO_REGEX = Regex("UserInfo\\{(\\d+):([^:}]*):")
         private val PROTECTED_PACKAGES = setOf("com.cleanlite.app", "android")
     }
 
@@ -165,9 +166,18 @@ class StorageUserService : IStorageUserService.Stub {
     }
 
     override fun uninstallPackage(packageName: String): Int {
-        if (!isValidTargetPackage(packageName)) return -1
+        return uninstallPackageForUser(packageName, 0)
+    }
+
+    override fun uninstallPackageForUser(packageName: String, userId: Int): Int {
+        if (!isValidTargetPackage(packageName) || userId < 0 || userId > 100000) return -1
         return try {
-            val proc = ProcessBuilder("pm", "uninstall", packageName)
+            val cmd = if (userId == 0) {
+                listOf("pm", "uninstall", packageName)
+            } else {
+                listOf("pm", "uninstall", "--user", userId.toString(), packageName)
+            }
+            val proc = ProcessBuilder(cmd)
                 .redirectErrorStream(true)
                 .start()
             val finished = proc.waitFor(30, TimeUnit.SECONDS)
@@ -180,6 +190,109 @@ class StorageUserService : IStorageUserService.Stub {
         } catch (_: Throwable) {
             -3
         }
+    }
+
+    override fun listSecondaryUsers(): Array<String> {
+        val discovered = LinkedHashMap<Int, String>()
+        try {
+            val proc = ProcessBuilder("pm", "list", "users")
+                .redirectErrorStream(true)
+                .start()
+            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            proc.waitFor(10, TimeUnit.SECONDS)
+            for (match in USER_INFO_REGEX.findAll(output)) {
+                val id = match.groupValues[1].toIntOrNull() ?: continue
+                if (id == 0) continue
+                val rawName = match.groupValues[2].trim().ifEmpty { "分身空间" }
+                val storageDir = File("/storage/emulated/$id")
+                if (storageDir.exists() && storageDir.isDirectory && storageDir.listFiles() != null) {
+                    discovered[id] = rawName
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // Fallback: inspect /storage/emulated/<numericId> directly if pm list users failed
+        try {
+            val emulated = File("/storage/emulated")
+            emulated.listFiles()?.forEach { child ->
+                val id = child.name.toIntOrNull() ?: return@forEach
+                if (id > 0 && id !in discovered && child.isDirectory && child.listFiles() != null) {
+                    discovered[id] = if (id == 999) "应用分身" else "分身空间($id)"
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        return discovered.entries.map { (id, name) -> "$id\t$name" }.toTypedArray()
+    }
+
+    override fun listUserPackages(userId: Int): Array<String> {
+        if (userId < 0 || userId > 100000) return emptyArray()
+        val pkgs = runPmListPackages("-3", "--user", userId.toString()).toMutableSet()
+        if (pkgs.isEmpty() && userId > 0) {
+            // Fallback only if pm failed on an exotic ROM
+            try {
+                val dataDir = File("/storage/emulated/$userId/Android/data")
+                dataDir.listFiles()?.forEach { child ->
+                    if (child.isDirectory && PACKAGE_NAME_REGEX.matches(child.name)) {
+                        pkgs.add(child.name)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return pkgs.toTypedArray()
+    }
+
+    override fun listPackagesForUser(userId: Int): Array<String> {
+        if (userId < 0 || userId > 100000) return emptyArray()
+        val uid = userId.toString()
+        val pkgFlags = LinkedHashMap<String, Boolean>(256)
+        // System apps (includes updated system apps); -3 overrides if ever listed in both
+        for (pkg in runPmListPackages("-s", "--user", uid)) {
+            pkgFlags[pkg] = true
+        }
+        for (pkg in runPmListPackages("-3", "--user", uid)) {
+            pkgFlags[pkg] = false
+        }
+        if (pkgFlags.isEmpty()) {
+            for (pkg in runPmListPackages("--user", uid)) {
+                pkgFlags[pkg] = false
+            }
+        }
+        return pkgFlags.entries.map { (pkg, isSystem) ->
+            "$pkg\t${if (isSystem) 1 else 0}"
+        }.toTypedArray()
+    }
+
+    private fun runPmListPackages(vararg args: String): Set<String> {
+        val pkgs = LinkedHashSet<String>()
+        try {
+            val cmd = ArrayList<String>(3 + args.size).apply {
+                add("pm")
+                add("list")
+                add("packages")
+                args.forEach { add(it) }
+            }
+            val proc = ProcessBuilder(cmd)
+                .redirectErrorStream(true)
+                .start()
+            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            if (!proc.waitFor(15, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+            }
+            output.lineSequence().forEach { line ->
+                if (line.startsWith("package:")) {
+                    val pkg = line.removePrefix("package:").trim()
+                    if (PACKAGE_NAME_REGEX.matches(pkg)) {
+                        pkgs.add(pkg)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return pkgs
     }
 
     private fun isValidTargetPackage(pkg: String): Boolean {

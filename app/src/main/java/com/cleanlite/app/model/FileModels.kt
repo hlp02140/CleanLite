@@ -6,7 +6,7 @@ enum class FileCategory(
 ) {
     IMAGE("图片", "照片、截图、缓存图"),
     VIDEO("视频", "下载视频、录屏、短视频缓存"),
-    AUDIO("音频", "音乐、录音、语音"),
+    AUDIO("音频", "音乐、录音、聊天语音"),
     DOCUMENT("文档", "PDF、Office、电子书、文本"),
     ARCHIVE("压缩包", "ZIP、RAR、7Z、TAR"),
     APK("安装包", "APK、APKS、XAPK"),
@@ -25,6 +25,12 @@ data class CleanAdvice(
     val detail: String
 )
 
+data class SecondaryUserProfile(
+    val userId: Int,
+    val label: String,
+    val storageRoot: String
+)
+
 data class ScannedFile(
     val path: String,
     val name: String,
@@ -38,11 +44,17 @@ data class ScannedFile(
     val ownerPackage: String? = null,
     val ownerAppName: String? = null,
     val ownerInstalled: Boolean = true,
+    val userId: Int = 0,
+    val userLabel: String = "",
+    val isChatMedia: Boolean = false,
     val advice: CleanAdvice = CleanAdvice(RiskLevel.REVIEW, "按需确认", "建议预览确认后再决定是否清理"),
     val requiresShizuku: Boolean,
     val detectedByMagic: Boolean = false,
     val isHidden: Boolean = false
-)
+) {
+    val ownerAppKey: String?
+        get() = ownerPackage?.let { "$userId:$it" }
+}
 
 data class CategorySummary(
     val category: FileCategory,
@@ -55,6 +67,8 @@ data class FolderAreaSummary(
     val areaLabel: String,
     val sampleRelativeDir: String,
     val ownerPackage: String? = null,
+    val userId: Int = 0,
+    val userLabel: String = "",
     val count: Int,
     val totalBytes: Long,
     val safeCleanBytes: Long = 0L,
@@ -81,6 +95,8 @@ data class DuplicateScanProgress(
 
 data class AppStorageEntry(
     val packageName: String,
+    val userId: Int = 0,
+    val userLabel: String = "",
     val appName: String,
     val versionName: String,
     val isSystemApp: Boolean,
@@ -88,12 +104,17 @@ data class AppStorageEntry(
     val apkSizeBytes: Long,
     val fileCount: Int,
     val totalFileBytes: Long,
+    val chatFileCount: Int = 0,
+    val chatFileBytes: Long = 0L,
     val safeCleanCount: Int,
     val safeCleanBytes: Long,
     val categoryCounts: Map<FileCategory, Int>,
     val primaryRelativeDir: String?,
     val adviceSummary: String
-)
+) {
+    val appKey: String get() = "$userId:$packageName"
+    val isClone: Boolean get() = userId != 0
+}
 
 data class ScanProgress(
     val isScanning: Boolean = false,
@@ -101,7 +122,8 @@ data class ScanProgress(
     val currentPath: String = "",
     val scannedFiles: Int = 0,
     val scannedBytes: Long = 0L,
-    val shizukuIncluded: Boolean = false
+    val shizukuIncluded: Boolean = false,
+    val clonedUsersScanned: Int = 0
 )
 
 data class StorageStats(
@@ -121,7 +143,9 @@ enum class ShizukuStatus {
 
 enum class SortOption(val label: String) {
     SIZE_DESC("体积从大到小"),
-    TIME_DESC("时间最新"),
+    SIZE_ASC("体积从小到大"),
+    TIME_DESC("修改时间最新"),
+    TIME_ASC("修改时间最早"),
     NAME_ASC("名称排序")
 }
 

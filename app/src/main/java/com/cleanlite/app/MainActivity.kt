@@ -2,6 +2,7 @@ package com.cleanlite.app
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +13,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +42,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.cleanlite.app.scanner.InstalledAppResolver
 import com.cleanlite.app.ui.AppActionConfirmDialog
 import com.cleanlite.app.ui.AppDetailScreen
 import com.cleanlite.app.ui.AppListScreen
@@ -63,9 +67,20 @@ class MainActivity : ComponentActivity() {
             CleanLiteTheme {
                 CleanLiteRoot(
                     onOpenAllFilesSettings = { openAllFilesAccessSettings() },
+                    onOpenOwnAppSettings = { openOwnAppDetailsSettings() },
                     onOpenShizukuApp = { openShizukuManager() }
                 )
             }
+        }
+    }
+
+    private fun openOwnAppDetailsSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Throwable) {
         }
     }
 
@@ -96,16 +111,45 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun CleanLiteRoot(
     onOpenAllFilesSettings: () -> Unit,
+    onOpenOwnAppSettings: () -> Unit,
     onOpenShizukuApp: () -> Boolean,
     viewModel: CleanerViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     val legacyStorageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshPermissionsAndStats()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val appListPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.refreshAppInventory()
+        } else {
+            // If ROM doesn't prompt or user chose "never ask", jump directly to CleanLite permission settings
+            onOpenOwnAppSettings()
+        }
+    }
+
+    val ensureNotificationPermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -164,14 +208,21 @@ private fun CleanLiteRoot(
                             }
                         },
                         onRefreshStatus = viewModel::refreshPermissionsAndStats,
-                        onStartScan = viewModel::startScan,
+                        onStartScan = {
+                            ensureNotificationPermission()
+                            viewModel.startScan()
+                        },
                         onCancelScan = viewModel::cancelScan,
                         onToggleIncludeHidden = viewModel::toggleIncludeHidden,
                         onToggleEnableShizuku = viewModel::toggleEnableShizukuScan,
                         onOpenCategory = viewModel::openCategory,
                         onOpenFolder = viewModel::openFolder,
                         onOpenAllFolders = viewModel::openAllFolders,
-                        onOpenDuplicates = { viewModel.openDuplicates() },
+                        onOpenDuplicates = {
+                            ensureNotificationPermission()
+                            viewModel.openDuplicates()
+                        },
+                        onResumeRunningDuplicates = viewModel::resumeRunningDuplicates,
                         onOpenAppList = viewModel::openAppList,
                         onOpenStorageAnalysis = viewModel::openStorageAnalysis,
                         onOpenFolderInFileManager = viewModel::openFolderInFileManager
@@ -182,14 +233,20 @@ private fun CleanLiteRoot(
                     StorageAnalysisScreen(
                         state = state,
                         onBack = { viewModel.navigateBack() },
-                        onStartScan = viewModel::startScan,
+                        onStartScan = {
+                            ensureNotificationPermission()
+                            viewModel.startScan()
+                        },
                         onOpenCategory = viewModel::openCategory,
                         onOpenFolder = viewModel::openFolder,
                         onOpenFolderInFileManager = viewModel::openFolderInFileManager,
                         onOpenApp = viewModel::openAppDetail,
                         onOpenSafeClean = viewModel::openSafeCleanFiles,
                         onOpenResiduals = { viewModel.openAppListWithMode(AppFilterMode.RESIDUAL_ONLY) },
-                        onOpenDuplicates = { viewModel.openDuplicates() },
+                        onOpenDuplicates = {
+                            ensureNotificationPermission()
+                            viewModel.openDuplicates()
+                        },
                         onOpenPreview = viewModel::openPreview
                     )
                 }
@@ -215,7 +272,10 @@ private fun CleanLiteRoot(
                         selectedPaths = state.selectedPaths,
                         allFiles = state.allFiles,
                         onBack = { viewModel.navigateBack() },
-                        onRescan = { viewModel.startDuplicateScan(screen.scopePackage) },
+                        onRescan = {
+                            ensureNotificationPermission()
+                            viewModel.startDuplicateScan(screen.scopeAppKey, screen.scopeTitle)
+                        },
                         onCancelScan = viewModel::cancelDuplicateScan,
                         onSelectCategory = viewModel::setDuplicateCategoryFilter,
                         onSelectAllRedundant = viewModel::selectAllRedundantDuplicates,
@@ -231,11 +291,19 @@ private fun CleanLiteRoot(
                     AppListScreen(
                         apps = state.appInventory,
                         isLoading = state.isLoadingApps,
+                        isAppListRestricted = state.isAppListRestricted,
                         hasCompletedFullScan = state.hasCompletedScan,
                         filterMode = state.appFilterMode,
                         searchQuery = state.searchQuery,
                         onBack = { viewModel.navigateBack() },
                         onRefresh = viewModel::refreshAppInventory,
+                        onRequestAppListPermission = {
+                            try {
+                                appListPermissionLauncher.launch(InstalledAppResolver.OEM_GET_INSTALLED_APPS_PERMISSION)
+                            } catch (_: Throwable) {
+                                onOpenOwnAppSettings()
+                            }
+                        },
                         onSelectFilter = viewModel::setAppFilterMode,
                         onSearchChange = viewModel::updateSearchQuery,
                         onOpenApp = viewModel::openAppDetail,
@@ -244,8 +312,15 @@ private fun CleanLiteRoot(
                 }
 
                 is AppScreen.AppDetail -> {
-                    val appEntry = state.appInventory.firstOrNull { it.packageName == screen.packageName }
+                    val appEntry = state.appInventory.firstOrNull { it.appKey == screen.appKey }
                     if (appEntry != null) {
+                        val isDupScanningThisApp = state.duplicateProgress.isScanning &&
+                            state.duplicateScopeKey == appEntry.appKey
+                        val dupText = if (state.duplicateProgress.totalCandidates > 0) {
+                            "${state.duplicateProgress.processedCandidates}/${state.duplicateProgress.totalCandidates}"
+                        } else {
+                            state.duplicateProgress.phaseLabel
+                        }
                         AppDetailScreen(
                             appEntry = appEntry,
                             allFiles = state.allFiles,
@@ -254,6 +329,9 @@ private fun CleanLiteRoot(
                             groupByFolder = state.groupByFolder,
                             activeCategoryKey = state.activeFilterKey,
                             activeRiskFilter = state.activeRiskFilter,
+                            activeChatOnly = state.activeChatOnly,
+                            isDuplicateScanningThisApp = isDupScanningThisApp,
+                            duplicateProgressText = dupText,
                             selectedPaths = state.selectedPaths,
                             onBack = { viewModel.navigateBack() },
                             onSearchChange = viewModel::updateSearchQuery,
@@ -261,6 +339,7 @@ private fun CleanLiteRoot(
                             onToggleGroupByFolder = viewModel::toggleGroupByFolder,
                             onSelectCategoryChip = viewModel::setActiveFilterKey,
                             onSelectRiskFilter = viewModel::setActiveRiskFilter,
+                            onToggleChatOnly = viewModel::toggleActiveChatOnly,
                             onToggleSelect = viewModel::toggleSelect,
                             onToggleSelectBatch = viewModel::toggleSelectBatch,
                             onClearSelection = viewModel::clearSelection,
@@ -269,7 +348,10 @@ private fun CleanLiteRoot(
                             onCleanCache = { viewModel.requestCleanAppCache(appEntry) },
                             onOpenSystemSettings = { viewModel.openAppSystemSettings(appEntry.packageName) },
                             onDeepUninstall = { viewModel.requestDeepUninstall(appEntry) },
-                            onCheckDuplicates = { viewModel.openDuplicates(appEntry.packageName, appEntry.appName) },
+                            onCheckDuplicates = {
+                                ensureNotificationPermission()
+                                viewModel.openDuplicates(appEntry.appKey, appEntry.appName)
+                            },
                             onRequestDelete = viewModel::requestDeleteSelected
                         )
                     }
@@ -311,7 +393,7 @@ private fun CleanLiteRoot(
                     isLoadingDetail = state.isLoadingPreview,
                     onDismiss = viewModel::closePreview,
                     onOpenExternal = { viewModel.openInSystemApp(previewFile) },
-                    onOpenFolder = { viewModel.openFolderInFileManager(previewFile.relativeDir) },
+                    onOpenFolder = { viewModel.openFolderInFileManager(previewFile.relativeDir, previewFile.userId) },
                     onDeleteSingle = { viewModel.requestDeleteSingle(previewFile) },
                     onCopiedPath = {
                         viewModel.showBanner("已复制完整路径到剪贴板")

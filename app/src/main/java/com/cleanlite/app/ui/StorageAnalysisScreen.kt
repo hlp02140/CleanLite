@@ -84,8 +84,8 @@ fun StorageAnalysisScreen(
     onBack: () -> Unit,
     onStartScan: () -> Unit,
     onOpenCategory: (FileCategory) -> Unit,
-    onOpenFolder: (String, String) -> Unit,
-    onOpenFolderInFileManager: (String) -> Unit,
+    onOpenFolder: (String, String, Int) -> Unit,
+    onOpenFolderInFileManager: (String, Int) -> Unit,
     onOpenApp: (String) -> Unit,
     onOpenSafeClean: () -> Unit,
     onOpenResiduals: () -> Unit,
@@ -377,7 +377,7 @@ fun StorageAnalysisScreen(
                 val safeBytes = safeCleanStats[1]
                 val highRiskCount = safeCleanStats[2].toInt()
                 val highRiskBytes = safeCleanStats[3]
-                val dupKnown = state.hasCompletedDuplicateScan && state.duplicateScopePackage == null
+                val dupKnown = state.hasCompletedDuplicateScan && state.duplicateScopeKey == null
                 val dupReclaim = if (dupKnown) state.duplicateGroups.sumOf { it.reclaimableBytes } else 0L
 
                 Card(
@@ -495,14 +495,14 @@ fun StorageAnalysisScreen(
             when (selectedTab) {
                 0 -> {
                     val maxBytes = topApps.firstOrNull()?.totalFileBytes?.coerceAtLeast(1L) ?: 1L
-                    items(topApps, key = { "app:${it.packageName}" }) { entry ->
+                    items(topApps, key = { "app:${it.appKey}" }) { entry ->
                         val ratio = (entry.totalFileBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.03f, 1f)
                         val sharePct = (entry.totalFileBytes.toDouble() / usedBytes.coerceAtLeast(1L).toDouble()) * 100.0
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenApp(entry.packageName) },
+                                .clickable { onOpenApp(entry.appKey) },
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
@@ -559,7 +559,7 @@ fun StorageAnalysisScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenFolder(folder.areaKey, folder.areaLabel) },
+                                .clickable { onOpenFolder(folder.areaKey, folder.areaLabel, folder.userId) },
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
@@ -599,7 +599,7 @@ fun StorageAnalysisScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     IconButton(
-                                        onClick = { onOpenFolderInFileManager(folder.sampleRelativeDir) },
+                                        onClick = { onOpenFolderInFileManager(folder.sampleRelativeDir, folder.userId) },
                                         modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(
