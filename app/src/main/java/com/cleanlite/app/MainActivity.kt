@@ -1,0 +1,367 @@
+package com.cleanlite.app
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.cleanlite.app.ui.AppActionConfirmDialog
+import com.cleanlite.app.ui.AppDetailScreen
+import com.cleanlite.app.ui.AppListScreen
+import com.cleanlite.app.ui.DeleteConfirmDialog
+import com.cleanlite.app.ui.DuplicatesScreen
+import com.cleanlite.app.ui.FileListScreen
+import com.cleanlite.app.ui.FilePreviewDialog
+import com.cleanlite.app.ui.FolderListScreen
+import com.cleanlite.app.ui.HomeScreen
+import com.cleanlite.app.ui.StorageAnalysisScreen
+import com.cleanlite.app.ui.theme.CleanLiteTheme
+import com.cleanlite.app.vm.AppFilterMode
+import com.cleanlite.app.vm.AppScreen
+import com.cleanlite.app.vm.CleanerViewModel
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            CleanLiteTheme {
+                CleanLiteRoot(
+                    onOpenAllFilesSettings = { openAllFilesAccessSettings() },
+                    onOpenShizukuApp = { openShizukuManager() }
+                )
+            }
+        }
+    }
+
+    private fun openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            try {
+                startActivity(intent)
+            } catch (_: Throwable) {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        }
+    }
+
+    private fun openShizukuManager(): Boolean {
+        val launchIntent = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        return if (launchIntent != null) {
+            startActivity(launchIntent)
+            true
+        } else {
+            false
+        }
+    }
+}
+
+@Composable
+private fun CleanLiteRoot(
+    onOpenAllFilesSettings: () -> Unit,
+    onOpenShizukuApp: () -> Boolean,
+    viewModel: CleanerViewModel = viewModel()
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshPermissionsAndStats()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshPermissionsAndStats()
+    }
+
+    LaunchedEffect(state.bannerMessage) {
+        val message = state.bannerMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            viewModel.consumeBannerMessage()
+        }
+    }
+
+    BackHandler(
+        enabled = state.screen != AppScreen.Home ||
+            state.selectedPaths.isNotEmpty() ||
+            state.previewFile != null ||
+            state.showDeleteConfirm ||
+            state.appActionConfirm != null
+    ) {
+        viewModel.navigateBack()
+    }
+
+    val requestStoragePermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            onOpenAllFilesSettings()
+        } else {
+            legacyStorageLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when (val screen = state.screen) {
+                AppScreen.Home -> {
+                    HomeScreen(
+                        state = state,
+                        onRequestStoragePermission = requestStoragePermission,
+                        onRequestShizukuPermission = viewModel::requestShizukuPermission,
+                        onOpenShizukuApp = {
+                            if (!onOpenShizukuApp()) {
+                                viewModel.refreshPermissionsAndStats()
+                            }
+                        },
+                        onRefreshStatus = viewModel::refreshPermissionsAndStats,
+                        onStartScan = viewModel::startScan,
+                        onCancelScan = viewModel::cancelScan,
+                        onToggleIncludeHidden = viewModel::toggleIncludeHidden,
+                        onToggleEnableShizuku = viewModel::toggleEnableShizukuScan,
+                        onOpenCategory = viewModel::openCategory,
+                        onOpenFolder = viewModel::openFolder,
+                        onOpenAllFolders = viewModel::openAllFolders,
+                        onOpenDuplicates = { viewModel.openDuplicates() },
+                        onOpenAppList = viewModel::openAppList,
+                        onOpenStorageAnalysis = viewModel::openStorageAnalysis,
+                        onOpenFolderInFileManager = viewModel::openFolderInFileManager
+                    )
+                }
+
+                AppScreen.StorageAnalysis -> {
+                    StorageAnalysisScreen(
+                        state = state,
+                        onBack = { viewModel.navigateBack() },
+                        onStartScan = viewModel::startScan,
+                        onOpenCategory = viewModel::openCategory,
+                        onOpenFolder = viewModel::openFolder,
+                        onOpenFolderInFileManager = viewModel::openFolderInFileManager,
+                        onOpenApp = viewModel::openAppDetail,
+                        onOpenSafeClean = viewModel::openSafeCleanFiles,
+                        onOpenResiduals = { viewModel.openAppListWithMode(AppFilterMode.RESIDUAL_ONLY) },
+                        onOpenDuplicates = { viewModel.openDuplicates() },
+                        onOpenPreview = viewModel::openPreview
+                    )
+                }
+
+                AppScreen.AllFolders -> {
+                    FolderListScreen(
+                        folders = state.folderSummaries,
+                        searchQuery = state.searchQuery,
+                        onSearchChange = viewModel::updateSearchQuery,
+                        onBack = { viewModel.navigateBack() },
+                        onOpenFolder = viewModel::openFolder,
+                        onOpenInFileManager = viewModel::openFolderInFileManager
+                    )
+                }
+
+                is AppScreen.Duplicates -> {
+                    DuplicatesScreen(
+                        scopeTitle = screen.scopeTitle,
+                        groups = state.duplicateGroups,
+                        progress = state.duplicateProgress,
+                        hasCompleted = state.hasCompletedDuplicateScan,
+                        categoryFilter = state.duplicateCategoryFilter,
+                        selectedPaths = state.selectedPaths,
+                        allFiles = state.allFiles,
+                        onBack = { viewModel.navigateBack() },
+                        onRescan = { viewModel.startDuplicateScan(screen.scopePackage) },
+                        onCancelScan = viewModel::cancelDuplicateScan,
+                        onSelectCategory = viewModel::setDuplicateCategoryFilter,
+                        onSelectAllRedundant = viewModel::selectAllRedundantDuplicates,
+                        onToggleSelect = viewModel::toggleSelect,
+                        onClearSelection = viewModel::clearSelection,
+                        onOpenPreview = viewModel::openPreview,
+                        onOpenFolder = viewModel::openFolderInFileManager,
+                        onRequestDelete = viewModel::requestDeleteSelected
+                    )
+                }
+
+                AppScreen.AppList -> {
+                    AppListScreen(
+                        apps = state.appInventory,
+                        isLoading = state.isLoadingApps,
+                        hasCompletedFullScan = state.hasCompletedScan,
+                        filterMode = state.appFilterMode,
+                        searchQuery = state.searchQuery,
+                        onBack = { viewModel.navigateBack() },
+                        onRefresh = viewModel::refreshAppInventory,
+                        onSelectFilter = viewModel::setAppFilterMode,
+                        onSearchChange = viewModel::updateSearchQuery,
+                        onOpenApp = viewModel::openAppDetail,
+                        onOpenFolder = viewModel::openFolderInFileManager
+                    )
+                }
+
+                is AppScreen.AppDetail -> {
+                    val appEntry = state.appInventory.firstOrNull { it.packageName == screen.packageName }
+                    if (appEntry != null) {
+                        AppDetailScreen(
+                            appEntry = appEntry,
+                            allFiles = state.allFiles,
+                            searchQuery = state.searchQuery,
+                            sortOption = state.sortOption,
+                            groupByFolder = state.groupByFolder,
+                            activeCategoryKey = state.activeFilterKey,
+                            activeRiskFilter = state.activeRiskFilter,
+                            selectedPaths = state.selectedPaths,
+                            onBack = { viewModel.navigateBack() },
+                            onSearchChange = viewModel::updateSearchQuery,
+                            onSortChange = viewModel::updateSortOption,
+                            onToggleGroupByFolder = viewModel::toggleGroupByFolder,
+                            onSelectCategoryChip = viewModel::setActiveFilterKey,
+                            onSelectRiskFilter = viewModel::setActiveRiskFilter,
+                            onToggleSelect = viewModel::toggleSelect,
+                            onToggleSelectBatch = viewModel::toggleSelectBatch,
+                            onClearSelection = viewModel::clearSelection,
+                            onOpenPreview = viewModel::openPreview,
+                            onOpenFolder = viewModel::openFolderInFileManager,
+                            onCleanCache = { viewModel.requestCleanAppCache(appEntry) },
+                            onOpenSystemSettings = { viewModel.openAppSystemSettings(appEntry.packageName) },
+                            onDeepUninstall = { viewModel.requestDeepUninstall(appEntry) },
+                            onCheckDuplicates = { viewModel.openDuplicates(appEntry.packageName, appEntry.appName) },
+                            onRequestDelete = viewModel::requestDeleteSelected
+                        )
+                    }
+                }
+
+                is AppScreen.CategoryFiles,
+                is AppScreen.FolderFiles,
+                AppScreen.SafeCleanFiles -> {
+                    FileListScreen(
+                        screen = screen,
+                        allFiles = state.allFiles,
+                        searchQuery = state.searchQuery,
+                        sortOption = state.sortOption,
+                        groupByFolder = state.groupByFolder,
+                        activeFilterKey = state.activeFilterKey,
+                        activeRiskFilter = state.activeRiskFilter,
+                        selectedPaths = state.selectedPaths,
+                        onBack = { viewModel.navigateBack() },
+                        onSearchChange = viewModel::updateSearchQuery,
+                        onSortChange = viewModel::updateSortOption,
+                        onToggleGroupByFolder = viewModel::toggleGroupByFolder,
+                        onSelectFilterChip = viewModel::setActiveFilterKey,
+                        onSelectRiskFilter = viewModel::setActiveRiskFilter,
+                        onToggleSelect = viewModel::toggleSelect,
+                        onToggleSelectBatch = viewModel::toggleSelectBatch,
+                        onClearSelection = viewModel::clearSelection,
+                        onOpenPreview = viewModel::openPreview,
+                        onOpenFolderInFileManager = viewModel::openFolderInFileManager,
+                        onRequestDelete = viewModel::requestDeleteSelected
+                    )
+                }
+            }
+
+            val previewFile = state.previewFile
+            if (previewFile != null) {
+                FilePreviewDialog(
+                    file = previewFile,
+                    detail = state.previewDetail,
+                    isLoadingDetail = state.isLoadingPreview,
+                    onDismiss = viewModel::closePreview,
+                    onOpenExternal = { viewModel.openInSystemApp(previewFile) },
+                    onOpenFolder = { viewModel.openFolderInFileManager(previewFile.relativeDir) },
+                    onDeleteSingle = { viewModel.requestDeleteSingle(previewFile) },
+                    onCopiedPath = {
+                        viewModel.showBanner("已复制完整路径到剪贴板")
+                    }
+                )
+            }
+
+            val appAction = state.appActionConfirm
+            if (appAction != null) {
+                AppActionConfirmDialog(
+                    action = appAction,
+                    shizukuStatus = state.shizukuStatus,
+                    onToggleIncludeShared = viewModel::toggleDeepUninstallIncludeShared,
+                    onConfirm = viewModel::confirmAppAction,
+                    onDismiss = viewModel::dismissAppActionConfirm
+                )
+            }
+
+            if (state.showDeleteConfirm) {
+                val targets = remember(state.allFiles, state.selectedPaths) {
+                    state.allFiles.filter { it.path in state.selectedPaths }
+                }
+                if (targets.isNotEmpty()) {
+                    DeleteConfirmDialog(
+                        targets = targets,
+                        onConfirm = viewModel::confirmDeleteSelected,
+                        onDismiss = viewModel::dismissDeleteConfirm
+                    )
+                }
+            }
+
+            if (state.isDeleting) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 6.dp) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(12.dp))
+                            Text(state.deletingLabel)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

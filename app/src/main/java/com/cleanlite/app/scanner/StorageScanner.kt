@@ -1,0 +1,373 @@
+package com.cleanlite.app.scanner
+
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.system.Os
+import android.system.OsConstants
+import com.cleanlite.app.model.DeleteReport
+import com.cleanlite.app.model.ScanProgress
+import com.cleanlite.app.model.ScannedFile
+import com.cleanlite.app.model.ShizukuStatus
+import com.cleanlite.app.model.StorageStats
+import com.cleanlite.app.shizuku.ShizukuBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.coroutines.coroutineContext
+
+data class DeleteExecutionResult(
+    val deletedPaths: Set<String>,
+    val report: DeleteReport
+)
+
+/**
+ * Full-storage scanner that walks the entire external storage tree directly
+ * (ignoring .nomedia and hidden-folder restrictions) and seamlessly supplements
+ * Android/data & Android/obb via Shizuku when available.
+ */
+class StorageScanner(
+    private val appContext: Context,
+    private val shizukuBridge: ShizukuBridge
+) {
+
+    fun getStorageRoot(): File = Environment.getExternalStorageDirectory()
+
+    fun getStorageStats(): StorageStats {
+        return try {
+            val stat = StatFs(getStorageRoot().path)
+            val total = stat.totalBytes
+            val free = stat.availableBytes
+            StorageStats(
+                totalBytes = total,
+                usedBytes = (total - free).coerceAtLeast(0L),
+                freeBytes = free
+            )
+        } catch (_: Throwable) {
+            StorageStats()
+        }
+    }
+
+    suspend fun scanAll(
+        includeHidden: Boolean,
+        enableShizukuScan: Boolean,
+        onProgress: (ScanProgress) -> Unit
+    ): List<ScannedFile> = withContext(Dispatchers.IO) {
+        val rootDir = getStorageRoot()
+        val rootPath = rootDir.absolutePath.trimEnd('/')
+        val ownPackage = appContext.packageName
+        val installedPackages = loadInstalledPackageSet()
+        val labelCache = HashMap<String, String?>(64)
+        val packageLabelResolver: (String) -> String? = { pkg ->
+            labelCache.getOrPut(pkg) { resolveInstalledAppLabel(pkg) }
+        }
+
+        val results = ArrayList<ScannedFile>(4096)
+        val seenPaths = HashSet<String>(4096)
+        var scannedBytes = 0L
+        var lastEmitMs = 0L
+
+        onProgress(
+            ScanProgress(
+                isScanning = true,
+                phaseLabel = "正在全盘扫描存储目录...",
+                currentPath = rootPath,
+                scannedFiles = 0,
+                scannedBytes = 0L,
+                shizukuIncluded = false
+            )
+        )
+
+        // Phase 1: Direct full-disk traversal (ignores .nomedia and scans hidden folders)
+        val stack = ArrayDeque<File>()
+        if (rootDir.exists() && rootDir.isDirectory) {
+            stack.addLast(rootDir)
+        }
+
+        while (stack.isNotEmpty()) {
+            coroutineContext.ensureActive()
+            val dir = stack.removeLast()
+            val children = dir.listFiles() ?: continue
+
+            for (child in children) {
+                val name = child.name
+                if (!includeHidden && name.startsWith(".")) continue
+                if (isSymlink(child)) continue
+
+                if (child.isDirectory) {
+                    // Never index our own app private dir (avoids listing temp scan/preview cache)
+                    if (name == ownPackage && (dir.name == "data" || dir.name == "obb")) {
+                        continue
+                    }
+                    stack.addLast(child)
+                } else if (child.isFile) {
+                    val size = child.length()
+                    if (size == 0L && name.equals(".nomedia", ignoreCase = true)) continue
+
+                    val absPath = child.absolutePath
+                    if (!seenPaths.add(absPath)) continue
+
+                    val rawExt = FileClassifier.extractExtension(name)
+                    val magicExt = if (MagicSniffer.shouldSniff(rawExt, size)) {
+                        MagicSniffer.sniffFile(child)
+                    } else {
+                        null
+                    }
+                    val effectiveExt = if (!magicExt.isNullOrEmpty()) magicExt else rawExt
+                    val category = FileClassifier.classifyExtension(effectiveExt)
+                    val attribution = FolderMapper.attribute(absPath, rootPath, packageLabelResolver)
+                    val ownerInstalled = attribution.ownerPackage == null || attribution.ownerPackage in installedPackages
+                    val advice = CleanAdvisor.evaluate(
+                        relativeDir = attribution.relativeDir,
+                        fileName = name,
+                        extension = effectiveExt,
+                        category = category,
+                        ownerPackage = attribution.ownerPackage,
+                        ownerAppName = attribution.ownerAppName,
+                        ownerInstalled = ownerInstalled,
+                        detectedByMagic = !magicExt.isNullOrEmpty()
+                    )
+
+                    results.add(
+                        ScannedFile(
+                            path = absPath,
+                            name = name,
+                            extension = effectiveExt,
+                            sizeBytes = size,
+                            lastModifiedMs = child.lastModified(),
+                            category = category,
+                            relativeDir = attribution.relativeDir,
+                            areaKey = attribution.areaKey,
+                            areaLabel = attribution.areaLabel,
+                            ownerPackage = attribution.ownerPackage,
+                            ownerAppName = attribution.ownerAppName,
+                            ownerInstalled = ownerInstalled,
+                            advice = advice,
+                            requiresShizuku = false,
+                            detectedByMagic = !magicExt.isNullOrEmpty(),
+                            isHidden = attribution.isHidden
+                        )
+                    )
+                    scannedBytes += size
+
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 120L) {
+                        lastEmitMs = now
+                        onProgress(
+                            ScanProgress(
+                                isScanning = true,
+                                phaseLabel = "正在全盘扫描存储目录...",
+                                currentPath = attribution.relativeDir,
+                                scannedFiles = results.size,
+                                scannedBytes = scannedBytes,
+                                shizukuIncluded = false
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Shizuku penetration into Android/data & Android/obb
+        var shizukuIncluded = false
+        if (enableShizukuScan && shizukuBridge.refreshStatus() == ShizukuStatus.READY) {
+            coroutineContext.ensureActive()
+            onProgress(
+                ScanProgress(
+                    isScanning = true,
+                    phaseLabel = "正在通过 Shizuku 深度穿透 Android/data...",
+                    currentPath = "Android/data & Android/obb",
+                    scannedFiles = results.size,
+                    scannedBytes = scannedBytes,
+                    shizukuIncluded = true
+                )
+            )
+
+            val protectedRoots = listOf(
+                "$rootPath/Android/data",
+                "$rootPath/Android/obb"
+            )
+            val rawEntries = shizukuBridge.scanProtectedDirs(protectedRoots, includeHidden)
+            if (rawEntries.isNotEmpty()) {
+                shizukuIncluded = true
+                val needPrivilegedIo = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                for (entry in rawEntries) {
+                    coroutineContext.ensureActive()
+                    if (!seenPaths.add(entry.path)) continue
+                    val name = entry.path.substringAfterLast('/')
+                    val rawExt = FileClassifier.extractExtension(name)
+                    val effectiveExt = if (entry.magicExtension.isNotEmpty()) entry.magicExtension else rawExt
+                    val category = FileClassifier.classifyExtension(effectiveExt)
+                    val attribution = FolderMapper.attribute(entry.path, rootPath, packageLabelResolver)
+                    val ownerInstalled = attribution.ownerPackage == null || attribution.ownerPackage in installedPackages
+                    val advice = CleanAdvisor.evaluate(
+                        relativeDir = attribution.relativeDir,
+                        fileName = name,
+                        extension = effectiveExt,
+                        category = category,
+                        ownerPackage = attribution.ownerPackage,
+                        ownerAppName = attribution.ownerAppName,
+                        ownerInstalled = ownerInstalled,
+                        detectedByMagic = entry.magicExtension.isNotEmpty()
+                    )
+
+                    results.add(
+                        ScannedFile(
+                            path = entry.path,
+                            name = name,
+                            extension = effectiveExt,
+                            sizeBytes = entry.sizeBytes,
+                            lastModifiedMs = entry.lastModifiedMs,
+                            category = category,
+                            relativeDir = attribution.relativeDir,
+                            areaKey = attribution.areaKey,
+                            areaLabel = attribution.areaLabel,
+                            ownerPackage = attribution.ownerPackage,
+                            ownerAppName = attribution.ownerAppName,
+                            ownerInstalled = ownerInstalled,
+                            advice = advice,
+                            requiresShizuku = needPrivilegedIo,
+                            detectedByMagic = entry.magicExtension.isNotEmpty(),
+                            isHidden = attribution.isHidden
+                        )
+                    )
+                    scannedBytes += entry.sizeBytes
+                }
+            }
+        }
+
+        results.sortByDescending { it.sizeBytes }
+
+        onProgress(
+            ScanProgress(
+                isScanning = false,
+                phaseLabel = "扫描完成",
+                currentPath = "",
+                scannedFiles = results.size,
+                scannedBytes = scannedBytes,
+                shizukuIncluded = shizukuIncluded
+            )
+        )
+        results
+    }
+
+    suspend fun deleteFiles(targets: List<ScannedFile>): DeleteExecutionResult = withContext(Dispatchers.IO) {
+        if (targets.isEmpty()) {
+            return@withContext DeleteExecutionResult(
+                deletedPaths = emptySet(),
+                report = DeleteReport(0, 0, 0, 0L)
+            )
+        }
+
+        val normalTargets = targets.filter { !it.requiresShizuku }
+        val shizukuTargets = targets.filter { it.requiresShizuku }
+
+        val deletedPaths = HashSet<String>(targets.size)
+        val deletedNormalPaths = ArrayList<String>(normalTargets.size)
+        var freedBytes = 0L
+
+        for (item in normalTargets) {
+            val file = File(item.path)
+            if (file.exists() && !file.isDirectory && file.delete()) {
+                deletedPaths.add(item.path)
+                deletedNormalPaths.add(item.path)
+                freedBytes += item.sizeBytes
+            }
+        }
+
+        // Notify MediaStore so deleted photos/videos do not leave broken thumbnails in Gallery
+        if (deletedNormalPaths.isNotEmpty()) {
+            try {
+                MediaScannerConnection.scanFile(
+                    appContext,
+                    deletedNormalPaths.toTypedArray(),
+                    null,
+                    null
+                )
+            } catch (_: Throwable) {
+                // Best-effort refresh
+            }
+        }
+
+        if (shizukuTargets.isNotEmpty()) {
+            val shizukuDeleted = shizukuBridge.deletePaths(shizukuTargets.map { it.path })
+            for (item in shizukuTargets) {
+                if (item.path in shizukuDeleted) {
+                    deletedPaths.add(item.path)
+                    freedBytes += item.sizeBytes
+                }
+            }
+        }
+
+        val deletedCount = deletedPaths.size
+        DeleteExecutionResult(
+            deletedPaths = deletedPaths,
+            report = DeleteReport(
+                requestedCount = targets.size,
+                deletedCount = deletedCount,
+                failedCount = (targets.size - deletedCount).coerceAtLeast(0),
+                freedBytes = freedBytes
+            )
+        )
+    }
+
+    suspend fun deleteAppExternalDirs(packageName: String, cacheOnly: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val rootPath = getStorageRoot().absolutePath.trimEnd('/')
+            var deleted = false
+            val dirs = if (cacheOnly) {
+                listOf(
+                    File("$rootPath/Android/data/$packageName/cache"),
+                    File("$rootPath/Android/data/$packageName/code_cache")
+                )
+            } else {
+                listOf(
+                    File("$rootPath/Android/data/$packageName"),
+                    File("$rootPath/Android/obb/$packageName"),
+                    File("$rootPath/Android/media/$packageName")
+                )
+            }
+            for (dir in dirs) {
+                if (dir.exists() && dir.deleteRecursively()) {
+                    deleted = true
+                }
+            }
+            if (shizukuBridge.refreshStatus() == ShizukuStatus.READY) {
+                if (shizukuBridge.deleteAppExternalDirs(rootPath, packageName, cacheOnly)) {
+                    deleted = true
+                }
+            }
+            deleted
+        }
+
+    private fun loadInstalledPackageSet(): Set<String> {
+        return try {
+            appContext.packageManager.getInstalledApplications(0)
+                .mapTo(HashSet(256)) { it.packageName }
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
+    private fun resolveInstalledAppLabel(packageName: String): String? {
+        return try {
+            val pm = appContext.packageManager
+            val appInfo = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(appInfo)?.toString()?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isSymlink(file: File): Boolean {
+        return try {
+            val stat = Os.lstat(file.absolutePath)
+            OsConstants.S_ISLNK(stat.st_mode)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}

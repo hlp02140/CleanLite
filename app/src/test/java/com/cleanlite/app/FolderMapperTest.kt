@@ -1,0 +1,57 @@
+package com.cleanlite.app
+
+import com.cleanlite.app.scanner.FolderMapper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FolderMapperTest {
+
+    private val root = "/storage/emulated/0"
+
+    @Test
+    fun attribute_mapsKnownAppsInAndroidDataAndObb() {
+        val wx = FolderMapper.attribute(
+            "$root/Android/data/com.tencent.mm/MicroMsg/Download/video.mp4",
+            root
+        )
+        assertEquals("微信 · 应用数据", wx.areaLabel)
+        assertEquals("com.tencent.mm", wx.ownerPackage)
+        assertEquals("微信", wx.ownerAppName)
+        assertEquals("Android/data/com.tencent.mm/MicroMsg/Download", wx.relativeDir)
+        assertFalse(wx.isHidden)
+
+        val biliObb = FolderMapper.attribute(
+            "$root/Android/obb/tv.danmaku.bili/main.obb",
+            root
+        )
+        assertEquals("哔哩哔哩 · 数据包", biliObb.areaLabel)
+    }
+
+    @Test
+    fun attribute_usesPackageLabelResolverForUnknownApp() {
+        val custom = FolderMapper.attribute(
+            "$root/Android/data/com.demo.player/files/movie.mkv",
+            root,
+            packageLabelResolver = { pkg -> if (pkg == "com.demo.player") "演示播放器" else null }
+        )
+        assertEquals("演示播放器 · 应用数据", custom.areaLabel)
+    }
+
+    @Test
+    fun attribute_mapsSharedFoldersAndHiddenDirectories() {
+        val wxPic = FolderMapper.attribute("$root/Pictures/WeiXin/img_01.jpg", root)
+        assertEquals("微信 · 保存图片", wxPic.areaLabel)
+
+        val dl = FolderMapper.attribute("$root/Download/archive.zip", root)
+        assertEquals("系统下载 (Download)", dl.areaLabel)
+
+        val hidden = FolderMapper.attribute("$root/.secret_cache/12345", root)
+        assertEquals("隐藏目录 · .secret_cache", hidden.areaLabel)
+        assertTrue(hidden.isHidden)
+
+        val rootFile = FolderMapper.attribute("$root/notes.txt", root)
+        assertEquals("内部存储根目录", rootFile.areaLabel)
+    }
+}
