@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -399,7 +400,7 @@ fun StorageAnalysisScreen(
                         DiagnosisRow(
                             icon = Icons.Rounded.CleaningServices,
                             accent = riskVisual(RiskLevel.SAFE_CLEAN).fg,
-                            title = "建议安全清理（缓存 / 安装包 / 残留）",
+                            title = "建议安全清理（缓存/安装包/残留）",
                             subtitle = "$safeCount 项 · 共 ${Formatters.formatBytes(safeBytes)}",
                             actionText = "去清理",
                             onClick = onOpenSafeClean
@@ -472,22 +473,28 @@ fun StorageAnalysisScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            label = { Text("应用 Top 10") }
-                        )
-                        FilterChip(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            label = { Text("目录 Top 10") }
-                        )
-                        FilterChip(
-                            selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
-                            label = { Text("超大文件 Top 20") }
-                        )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedTab == 0,
+                                onClick = { selectedTab = 0 },
+                                label = { Text("应用 Top 10", maxLines = 1, softWrap = false) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedTab == 1,
+                                onClick = { selectedTab = 1 },
+                                label = { Text("目录 Top 10", maxLines = 1, softWrap = false) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedTab == 2,
+                                onClick = { selectedTab = 2 },
+                                label = { Text("超大文件 Top 20", maxLines = 1, softWrap = false) }
+                            )
+                        }
                     }
                 }
             }
@@ -806,11 +813,14 @@ private fun DiagnosisRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        Spacer(Modifier.width(8.dp))
         Text(
             text = actionText,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            softWrap = false
         )
         Icon(
             imageVector = Icons.Rounded.ChevronRight,

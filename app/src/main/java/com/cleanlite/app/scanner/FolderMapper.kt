@@ -58,7 +58,8 @@ object FolderMapper {
         "com.ss.android.lark" to "飞书",
         "com.google.android.youtube" to "YouTube",
         "com.twitter.android" to "X (Twitter)",
-        "com.instagram.android" to "Instagram"
+        "com.instagram.android" to "Instagram",
+        "com.lemon.lv" to "剪映"
     )
 
     fun resolveAppName(packageName: String, packageLabelResolver: (String) -> String?): String {
@@ -176,6 +177,21 @@ object FolderMapper {
                 second.equals("Bilibili", ignoreCase = true) -> FolderAttribution(
                     relativeDir, "app_shared:bili_pic", "哔哩哔哩 · 保存图片", "tv.danmaku.bili", "哔哩哔哩", isHidden
                 )
+                second.equals("douyin", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:dy_pic", "抖音 · 保存图片", "com.ss.android.ugc.aweme", "抖音", isHidden
+                )
+                second.equals("Kuaishou", ignoreCase = true) || second.equals("kwai", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:ks_pic", "快手 · 保存图片", "com.smile.gifmaker", "快手", isHidden
+                )
+                second.equals("Pindd", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:pdd_pic", "拼多多 · 保存图片", "com.xunmeng.pinduoduo", "拼多多", isHidden
+                )
+                second.equals("Taobao", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:tb_pic", "淘宝 · 保存图片", "com.taobao.taobao", "淘宝", isHidden
+                )
+                second.equals("Quark", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:quark_pic", "夸克 · 保存图片", "com.quark.browser", "夸克", isHidden
+                )
                 second.equals("Screenshots", ignoreCase = true) -> FolderAttribution(
                     relativeDir, "dir:screenshots", "系统截图 (Screenshots)", null, "系统截图", isHidden
                 )
@@ -203,6 +219,21 @@ object FolderMapper {
                 second.equals("BaiduNetdisk", ignoreCase = true) -> FolderAttribution(
                     relativeDir, "app_shared:baidu_dl", "百度网盘 · 下载文件", "com.baidu.netdisk", "百度网盘", isHidden
                 )
+                second.equals("UCDownloads", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:uc_dl", "UC浏览器 · 下载文件", "com.UCMobile", "UC浏览器", isHidden
+                )
+                second.equals("douyin", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:dy_dl", "抖音 · 下载文件", "com.ss.android.ugc.aweme", "抖音", isHidden
+                )
+                second.equals("Bilibili", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:bili_dl", "哔哩哔哩 · 下载文件", "tv.danmaku.bili", "哔哩哔哩", isHidden
+                )
+                second.equals("DingTalk", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:ding_dl", "钉钉 · 下载文件", "com.alibaba.android.rimet", "钉钉", isHidden
+                )
+                second.equals("Feishu", ignoreCase = true) || second.equals("Lark", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:lark_dl", "飞书 · 下载文件", "com.ss.android.lark", "飞书", isHidden
+                )
                 else -> FolderAttribution(
                     relativeDir, "dir:Download", "系统下载 (Download)", null, "系统下载", isHidden
                 )
@@ -221,6 +252,27 @@ object FolderMapper {
                 second.equals("ScreenRecorder", ignoreCase = true) -> FolderAttribution(
                     relativeDir, "dir:screen_rec", "系统录屏 (ScreenRecorder)", null, "系统录屏", isHidden
                 )
+                second.equals("douyin", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:dy_dcim", "抖音 · 保存视频", "com.ss.android.ugc.aweme", "抖音", isHidden
+                )
+                second.equals("JianYing", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:jy_dcim", "剪映 · 导出视频", "com.lemon.lv", "剪映", isHidden
+                )
+                second.equals("Pindd", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:pdd_dcim", "拼多多 · 保存图片", "com.xunmeng.pinduoduo", "拼多多", isHidden
+                )
+                second.equals("WeiXin", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:wx_dcim", "微信 · 保存媒体", "com.tencent.mm", "微信", isHidden
+                )
+                second.equals("QQ", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:qq_dcim", "QQ · 保存媒体", "com.tencent.mobileqq", "QQ", isHidden
+                )
+                second.equals("Xiaohongshu", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:xhs_dcim", "小红书 · 保存媒体", "com.xingin.xhs", "小红书", isHidden
+                )
+                second.equals("Kuaishou", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:ks_dcim", "快手 · 保存媒体", "com.smile.gifmaker", "快手", isHidden
+                )
                 else -> FolderAttribution(
                     relativeDir, "dir:DCIM", "相册目录 (DCIM)", null, "系统相册", isHidden
                 )
@@ -238,6 +290,21 @@ object FolderMapper {
                 )
                 second.equals("Telegram", ignoreCase = true) -> FolderAttribution(
                     relativeDir, "app_shared:tg_vid", "Telegram · 保存视频", "org.telegram.messenger", "Telegram", isHidden
+                )
+                second.equals("QQ", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:qq_vid", "QQ · 保存视频", "com.tencent.mobileqq", "QQ", isHidden
+                )
+                second.equals("WeiXin", ignoreCase = true) || second.equals("WeChat", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:wx_vid", "微信 · 保存视频", "com.tencent.mm", "微信", isHidden
+                )
+                second.equals("JianYing", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:jy_vid", "剪映 · 导出视频", "com.lemon.lv", "剪映", isHidden
+                )
+                second.equals("Kuaishou", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:ks_vid", "快手 · 保存视频", "com.smile.gifmaker", "快手", isHidden
+                )
+                second.equals("Xiaohongshu", ignoreCase = true) -> FolderAttribution(
+                    relativeDir, "app_shared:xhs_vid", "小红书 · 保存视频", "com.xingin.xhs", "小红书", isHidden
                 )
                 else -> FolderAttribution(
                     relativeDir, "dir:Movies", "视频目录 (Movies)", null, "系统视频", isHidden

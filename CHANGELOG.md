@@ -4,6 +4,20 @@ All notable changes to **CleanLite（全盘清）** will be documented in this f
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-03
+
+### Added
+- **智能目录排序与哈希分桶折叠（`DirectoryGrouper`）**：自动将 QQ `chatpic/chatraw/<hex>`、微信 `image2/<hex>/<hex>` 与 `textstatus/v2_<hash>` 等高基数哈希碎片子目录折叠为逻辑目录，并严格按照「最新修改 / 最早修改 / 体积最大 / 体积最小」重排目录顺序；文件列表与应用详情排序栏首位新增一键「按目录分组 / 全局平铺」切换。
+- **全盘深度扩展覆盖**：Shizuku 穿透范围扩展至 `Android/media`；`MagicSniffer` 阈值下调至 512 B 并改为嗅探全盘所有未识别后缀（同时跳过日志/数据库/原生库以提速）；`FileClassifier` 支持剥离 `.jpg_`/`.png_` 尾下划线及 `.1`/`.tmp`/`.bak` 改名后缀并新增 B站 `.blv` 等格式。
+- **更多主流软件共享目录归属与聊天媒体识别**：补全 QQ（`/thumb/`、`/qq_favorite/`、`/qq_collection/`、`/flash_transfer/`、`/tencent/audio/`、`Movies/QQ`）、微信（`/textstatus/`、`/web_preload_image/`、`/remark/`、`/openapi_cache/`、`Movies/WeiXin`）、抖音（`DCIM/douyin`）、剪映（`DCIM/JianYing`）、拼多多（`DCIM/Pindd`）与 UC（`Download/UCDownloads`）归属映射。
+
+### Changed
+- **扫描性能优化**：全盘与 Shizuku 扫描仅对目录执行 `Os.lstat` 软链接循环检测，避免对数万个普通文件做冗余系统调用，显著缩短扫描耗时。
+
+### Fixed
+- **修复按「最新修改」排序时旧大目录顶置掩盖今日聊天文件的问题**。
+- **修复空间分析页「超大文件 Top 20」标签折行与清理诊断行文字紧贴按钮的问题**。
+
 ## [2.2.1] - 2026-12-03
 
 ### Fixed

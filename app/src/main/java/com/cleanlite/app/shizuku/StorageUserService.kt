@@ -59,12 +59,12 @@ class StorageUserService : IStorageUserService.Stub {
                 for (child in children) {
                     val name = child.name
                     if (!includeHidden && name.startsWith(".")) continue
-                    if (isSymlink(child)) continue
 
                     if (child.isDirectory) {
+                        if (isSymlink(child)) continue
                         if (!skipPackageName.isNullOrEmpty() &&
                             name == skipPackageName &&
-                            (dir.name == "data" || dir.name == "obb")
+                            (dir.name == "data" || dir.name == "obb" || dir.name == "media")
                         ) {
                             continue
                         }

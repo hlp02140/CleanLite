@@ -80,6 +80,7 @@ import com.cleanlite.app.model.RiskLevel
 import com.cleanlite.app.model.ScannedFile
 import com.cleanlite.app.model.ShizukuStatus
 import com.cleanlite.app.model.SortOption
+import com.cleanlite.app.scanner.DirectoryGrouper
 import com.cleanlite.app.util.AppIconKey
 import com.cleanlite.app.util.Formatters
 import com.cleanlite.app.vm.AppActionConfirm
@@ -544,20 +545,9 @@ fun AppDetailScreen(
         }
     }
 
-    val groupedDirs = remember(visibleFiles, groupByFolder) {
+    val groupedDirs = remember(visibleFiles, groupByFolder, sortOption) {
         if (!groupByFolder) emptyList()
-        else visibleFiles.groupBy { "${it.userId}:${it.relativeDir}" }
-            .map { (_, list) ->
-                val first = list.first()
-                DirectoryGroup(
-                    relativeDir = first.relativeDir,
-                    areaLabel = first.areaLabel,
-                    userId = first.userId,
-                    files = list,
-                    totalBytes = list.sumOf { it.sizeBytes }
-                )
-            }
-            .sortedByDescending { it.totalBytes }
+        else DirectoryGrouper.groupAndSort(visibleFiles, sortOption)
     }
 
     val selectedBytes = remember(allFiles, selectedPaths) {
@@ -797,9 +787,14 @@ fun AppDetailScreen(
                             }
                         }
 
-                        if (appEntry.packageName == "com.tencent.mm") {
+                        if (appEntry.packageName == "com.tencent.mm" || appEntry.packageName == "com.tencent.mobileqq") {
+                            val noteText = if (appEntry.packageName == "com.tencent.mm") {
+                                "提示：微信 8.0.40+ 已将未手动「保存到手机」的部分聊天原图与文件传输助手接收文件迁移至系统 /data/user/0 加密沙盒（需 Root 方可访问）；当前已全量扫描微信及分身全部可访问的 MicroMsg、相册、视频与下载目录。如需清理内部沙盒记录，可点上方「系统存储」或在微信「设置 → 通用 → 存储空间」管理。"
+                            } else {
+                                "提示：已全量扫描 QQ 外部数据（chatpic/thumb/shortvideo/QQfile_recv/Pictures/Movies 等）；若好友发来的文件尚未点下载或存于系统 /data/user/0 私有沙盒（需 Root），请先在 QQ 内下载或在「设置 → 通用 → 存储空间」中查看。"
+                            }
                             Text(
-                                text = "说明：新版微信将部分加密聊天原图存放在系统 /data/user/0 受保护区（需 Root 方可访问）；当前已完整扫描微信及分身全部可访问的 MicroMsg、相册与下载聊天目录。",
+                                text = noteText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -856,6 +851,13 @@ fun AppDetailScreen(
                     }
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = !groupByFolder,
+                                onClick = onToggleGroupByFolder,
+                                label = { Text(if (groupByFolder) "按目录分组" else "全局平铺", maxLines = 1, softWrap = false) }
+                            )
+                        }
                         items(
                             listOf(
                                 SortOption.SIZE_DESC to "体积最大",
@@ -867,7 +869,7 @@ fun AppDetailScreen(
                             FilterChip(
                                 selected = sortOption == opt,
                                 onClick = { onSortChange(opt) },
-                                label = { Text(label) }
+                                label = { Text(label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }

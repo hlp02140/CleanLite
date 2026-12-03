@@ -1,26 +1,31 @@
 package com.cleanlite.app.scanner
 
+import com.cleanlite.app.model.FileCategory
 import java.io.File
 import java.io.FileInputStream
 
 /**
- * Reads up to 16 header bytes on extensionless or generic cache files to identify
- * disguised images, videos, audio, PDFs, and archives left behind by apps.
+ * Reads up to 16 header bytes on extensionless or unrecognized app cache files to identify
+ * disguised images, videos, audio, voice notes, PDFs, and archives across all installed apps.
  */
 object MagicSniffer {
-    const val MIN_SNIFF_BYTES = 2L * 1024L
+    const val MIN_SNIFF_BYTES = 512L
 
-    private val genericCacheExtensions = setOf(
-        "", "tmp", "temp", "cache", "dat", "bin", "exo", "cnt",
-        "enc", "part", "download", "crdownload", "file", "0", "1", "2", "bak", "mdl"
+    // Known non-media logs, databases, indexes, and native binaries that never hold user media
+    private val skipNonMediaExtensions = setOf(
+        "so", "dex", "odex", "vdex", "art", "class", "o", "a",
+        "db", "db-wal", "db-shm", "db-journal", "sqlite", "sqlite3", "realm", "mmkv", "crc",
+        "xlog", "qqxlog", "mmap", "mmap2", "mmap3", "idx", "journal", "lock", "lck", "pid",
+        "ttf", "otf", "woff", "woff2", "pb", "proto", "vaim", "vector", "pak", "obb",
+        "keystore", "jks", "pem", "p12", "pfx", "nomedia", "exe", "dll", "msi"
     )
 
     fun shouldSniff(extension: String, sizeBytes: Long): Boolean {
         if (sizeBytes < MIN_SNIFF_BYTES) return false
         val lower = extension.lowercase()
-        if (lower in genericCacheExtensions) return true
-        // Numeric-only suffixes (e.g. .17091234 or .001) are often app cache blobs
-        return lower.isNotEmpty() && lower.all { it.isDigit() }
+        if (lower.isEmpty()) return true
+        if (lower in skipNonMediaExtensions) return false
+        return FileClassifier.classifyExtension(lower) == FileCategory.OTHER
     }
 
     fun sniffFile(file: File): String? {

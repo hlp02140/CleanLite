@@ -7,21 +7,25 @@ package com.cleanlite.app.scanner
 object ChatMediaDetector {
 
     private val qqChatMarkers = listOf(
-        "/chatpic/", "/chatimg/", "/chatraw/", "/shortvideo/", "/qqfile_recv/",
-        "/ptt/", "/nt_data/", "/nt_qq", "/diskcache/", "/photo/", "/pictures/qq/",
-        "/pictures/qq_images/", "/download/qq/"
+        "/chatpic/", "/chatimg/", "/chatraw/", "/chatthumb/", "/shortvideo/", "/qqfile_recv/",
+        "/ptt/", "/nt_data/", "/nt_qq", "/diskcache/", "/photo/", "/thumb/", "/thumb2/",
+        "/qq_favorite/", "/qq_collection/", "/flash_transfer/", "/flash_transfer_cache/",
+        "/tencent/audio/", "/pictures/qq/", "/pictures/qq_images/", "/download/qq/",
+        "/movies/qq/", "/dcim/qq/"
     )
 
     private val wechatChatMarkers = listOf(
         "/micromsg/download/", "/micromsg/weixin/", "/image2/", "/image/",
         "/video/", "/voice2/", "/record/", "/sns/", "/attachment/",
-        "/failmsgfilecache/", "/thumbvideocache/", "/pictures/weixin/", "/download/weixin/"
+        "/failmsgfilecache/", "/thumbvideocache/", "/textstatus/", "/web_preload_image/",
+        "/remark/", "/openapi_cache/", "/hbstoryvideo/", "/favorite/", "/fav/",
+        "/pictures/weixin/", "/download/weixin/", "/movies/weixin/", "/dcim/weixin/"
     )
 
     private val douyinChatMarkers = listOf(
         "/im_fresco_cache/", "/im/", "/im_cache/", "/chat/", "/message/",
         "/hangout_history_image_cache/", "/vs_video_offline/", "/files/download/",
-        "/files/dcim/", "/movies/douyin/"
+        "/files/dcim/", "/movies/douyin/", "/dcim/douyin/", "/pictures/douyin/", "/download/douyin/"
     )
 
     private val genericChatMarkers = listOf(

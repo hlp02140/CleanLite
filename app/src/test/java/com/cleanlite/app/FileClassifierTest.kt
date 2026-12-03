@@ -15,6 +15,9 @@ class FileClassifierTest {
         assertEquals("", FileClassifier.extractExtension("trailingdot."))
         assertEquals("apk", FileClassifier.extractExtension("微信_8.0.apk"))
         assertEquals("apk", FileClassifier.extractExtension("QQ接收安装包.apk.1"))
+        assertEquals("jpg", FileClassifier.extractExtension("4E681DA9BE85.jpg_"))
+        assertEquals("mp4", FileClassifier.extractExtension("chat_video.mp4.tmp"))
+        assertEquals("pdf", FileClassifier.extractExtension("report.pdf.1"))
     }
 
     @Test

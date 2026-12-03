@@ -6,24 +6,26 @@ object FileClassifier {
 
     private val imageExts = setOf(
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif",
-        "avif", "svg", "ico", "tif", "tiff", "raw", "dng", "cr2", "nef", "arw", "jfif"
+        "avif", "svg", "ico", "tif", "tiff", "raw", "dng", "cr2", "nef", "arw", "jfif", "tga", "psd"
     )
 
     private val videoExts = setOf(
         "mp4", "mkv", "mov", "avi", "flv", "wmv", "webm", "m4v", "3gp", "3g2",
-        "ts", "m2ts", "mts", "rmvb", "rm", "mpg", "mpeg", "vob", "ogv", "f4v", "m4s"
+        "ts", "m2ts", "mts", "rmvb", "rm", "mpg", "mpeg", "vob", "ogv", "f4v", "m4s", "blv"
     )
 
     private val audioExts = setOf(
         "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "amr",
         "ape", "alac", "mid", "midi", "aiff", "aif", "caf", "mka", "m4b",
-        "ncm", "qmcflac", "qmc0", "slk", "silk", "aud", "spx"
+        "ncm", "qmcflac", "qmc0", "qmc2", "qmc3", "mflac", "mgg", "kgm", "vpr", "kwm",
+        "slk", "silk", "aud", "spx"
     )
 
     private val documentExts = setOf(
         "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv",
         "rtf", "epub", "mobi", "azw3", "wps", "et", "dps", "odt", "ods", "odp",
-        "pages", "numbers", "key", "json", "xml", "yaml", "yml", "log", "html", "htm", "chm"
+        "pages", "numbers", "key", "json", "xml", "yaml", "yml", "log", "html", "htm", "chm",
+        "js", "py", "java", "kt", "sh", "sql", "ini", "conf", "cfg"
     )
 
     private val archiveExts = setOf(
@@ -35,18 +37,29 @@ object FileClassifier {
         "apk", "apks", "apkm", "xapk", "aab"
     )
 
+    private val wrapperSuffixes = setOf("1", "2", "3", "tmp", "temp", "bak", "download", "crdownload")
+
     fun extractExtension(fileName: String): String {
         val lower = fileName.lowercase()
-        // WeChat / QQ frequently append .1 / .tmp / .bak to received APK installers (e.g. app.apk.1)
-        if (lower.endsWith(".apk.1") || lower.endsWith(".apk.2") ||
-            lower.endsWith(".apk.tmp") || lower.endsWith(".apk.bak")
-        ) {
-            return "apk"
-        }
         val dot = lower.lastIndexOf('.')
         if (dot <= 0 || dot == lower.lastIndex) return ""
-        val ext = lower.substring(dot + 1)
-        return if (ext.length <= 12) ext else ""
+        val rawExt = lower.substring(dot + 1)
+        // Strip trailing underscores used by QQ/WeChat caches (e.g. avatar.jpg_, img.png_)
+        val cleaned = rawExt.trimEnd('_')
+        if (cleaned.isNotEmpty() && cleaned != rawExt && classifyExtension(cleaned) != FileCategory.OTHER) {
+            return cleaned
+        }
+        // Unwrap WeChat/QQ appended suffixes like app.apk.1, photo.jpg.tmp, doc.pdf.1
+        if (rawExt in wrapperSuffixes) {
+            val prevDot = lower.lastIndexOf('.', dot - 1)
+            if (prevDot > 0) {
+                val inner = lower.substring(prevDot + 1, dot).trimEnd('_')
+                if (inner.isNotEmpty() && classifyExtension(inner) != FileCategory.OTHER) {
+                    return inner
+                }
+            }
+        }
+        return if (rawExt.length <= 12) rawExt else ""
     }
 
     fun classifyExtension(extension: String): FileCategory {

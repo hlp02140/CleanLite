@@ -51,6 +51,16 @@ class FolderMapperTest {
         assertEquals("隐藏目录 · .secret_cache", hidden.areaLabel)
         assertTrue(hidden.isHidden)
 
+        val qqVid = FolderMapper.attribute("$root/Movies/QQ/clip.mp4", root)
+        assertEquals("com.tencent.mobileqq", qqVid.ownerPackage)
+        assertEquals("QQ · 保存视频", qqVid.areaLabel)
+
+        val dyDcim = FolderMapper.attribute("$root/DCIM/douyin/v1.mp4", root)
+        assertEquals("com.ss.android.ugc.aweme", dyDcim.ownerPackage)
+
+        val ucDl = FolderMapper.attribute("$root/Download/UCDownloads/a.zip", root)
+        assertEquals("com.UCMobile", ucDl.ownerPackage)
+
         val rootFile = FolderMapper.attribute("$root/notes.txt", root)
         assertEquals("内部存储根目录", rootFile.areaLabel)
     }

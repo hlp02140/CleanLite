@@ -10,12 +10,17 @@ import org.junit.Test
 class MagicSnifferTest {
 
     @Test
-    fun shouldSniff_targetsExtensionlessAndCacheBlobsOnly() {
+    fun shouldSniff_targetsExtensionlessAndUnrecognizedCacheBlobsOnly() {
         assertTrue(MagicSniffer.shouldSniff("", 4 * 1024))
+        assertTrue(MagicSniffer.shouldSniff("", 600))
         assertTrue(MagicSniffer.shouldSniff("cache", 20 * 1024))
         assertTrue(MagicSniffer.shouldSniff("1709123", 10 * 1024))
-        assertFalse(MagicSniffer.shouldSniff("", 1024))
+        assertTrue(MagicSniffer.shouldSniff("data2", 10 * 1024))
+        assertFalse(MagicSniffer.shouldSniff("", 256))
         assertFalse(MagicSniffer.shouldSniff("mp4", 1024 * 1024))
+        assertFalse(MagicSniffer.shouldSniff("xlog", 100 * 1024))
+        assertFalse(MagicSniffer.shouldSniff("qqxlog", 100 * 1024))
+        assertFalse(MagicSniffer.shouldSniff("db", 100 * 1024))
     }
 
     @Test

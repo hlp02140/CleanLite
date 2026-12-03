@@ -25,16 +25,16 @@
 
 手机自带的「垃圾清理」普遍只依赖系统 `MediaStore` 或硬编码规则，导致**第三方软件下载的音视频、图片、文档以及隐藏在 `.nomedia` 或 `Android/data` 里的缓存文件完全检索不出来**。
 
-**全盘清（CleanLite）** 采用纯原生 Kotlin + Jetpack Compose 打造，无广告、无后台常驻、Release 包仅 **1.56 MB**，直接从文件系统底层解决「找不到、看不清、不敢删」三大痛点。
+**全盘清（CleanLite）** 采用纯原生 Kotlin + Jetpack Compose 打造，无广告、无后台常驻、Release 包仅 **1.58 MB**，直接从文件系统底层解决「找不到、看不清、不敢删」三大痛点。
 
 ## 核心功能
 
 | 模块 | 能力说明 |
 | :--- | :--- |
-| **全量目录直扫** | 直接遍历内部存储树（`/storage/emulated/0`），完全绕过 `.nomedia` 隐藏屏蔽，支持检索隐藏目录（非递归栈防爆栈 + `Os.lstat` 防符号链接死循环） |
-| **Shizuku 深度穿透与分身扫描** | 授权 Shizuku 后在独立特权进程穿透 `Android/data`、`Android/obb` 及系统**应用分身空间**（如用户 `999` `/storage/emulated/999`），通过 `ParcelFileDescriptor` 流式传输结果，直出私有目录图片/视频缩略图 |
-| **无后缀文件头与聊天媒体识别** | 对无后缀或缓存文件（≥ 2KB）自动嗅探文件头魔数（含图片/视频/音频/SILK/AMR 语音/PDF/压缩包）；支持 QQ、微信、抖音聊天记录文件一键筛选、完整 `yyyy-MM-dd` 日期与快捷排序 |
-| **7 大全量分类 + 归属映射** | 覆盖 **图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 其他文件**；自动识别常见应用及本机已装应用名，清晰展示文件所属文件夹与软件 |
+| **全量目录直扫** | 直接遍历内部存储树（`/storage/emulated/0`），完全绕过 `.nomedia` 隐藏屏蔽，支持检索隐藏目录（非递归栈防爆栈 + 目录级 `Os.lstat` 防符号链接死循环） |
+| **Shizuku 深度穿透与分身扫描** | 授权 Shizuku 后在独立特权进程穿透 `Android/data`、`Android/obb`、`Android/media` 及系统**应用分身空间**（如用户 `999` `/storage/emulated/999`），通过 `ParcelFileDescriptor` 流式传输结果，直出私有目录图片/视频缩略图 |
+| **全盘文件头魔数与聊天媒体识别** | 对 ≥ 512B 的无后缀或未识别缓存文件自动嗅探文件头魔数（跳过日志/数据库提速），支持 `.jpg_`/`.apk.1`/`.tmp` 改名还原；支持 QQ、微信、抖音聊天记录一键筛选、哈希分桶目录折叠、完整 `yyyy-MM-dd` 日期与「目录分组 / 全局平铺」排序 |
+| **7 大全量分类 + 归属映射** | 覆盖 **图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 其他文件**；自动识别常见应用共享目录（含 `Pictures`/`Download`/`Movies`/`DCIM`）及本机已装应用名，清晰展示文件所属文件夹与软件 |
 | **手机存储空间智能分析** | 环形占比图 + 多段彩色结构条可视化展示外存与系统内部占用，附带清理潜力诊断及「应用 Top 10 / 目录 Top 10 / 超大文件 Top 20」排行 |
 | **后台重复文件一键清理（全盘 + 单应用）** | 三阶段精确查重（体积初筛 → 首尾 16KB 特征 → 全量 SHA-256，支持 Shizuku 就地算哈希）；退出界面或切后台持续运行并挂载通知栏进度条，再次进入不重置 |
 | **全盘应用与分身专项清理** | 分离展示 **有产生文件 / 应用分身 / 用户应用 / 系统应用 / 已卸载残留**，兼容国产 ROM「读取应用列表」限制；支持单应用/分身独立清缓存、查重、跳转系统存储与安全卸载 |
@@ -42,7 +42,7 @@
 
 ## 下载与安装
 
-前往 [Releases 页面](https://github.com/hlp02140/CleanLite/releases/latest) 下载 `CleanLite-v2.2.1-release.apk`（约 1.56 MB），传至安卓手机直接安装即可。
+前往 [Releases 页面](https://github.com/hlp02140/CleanLite/releases/latest) 下载 `CleanLite-v2.3.0-release.apk`（约 1.58 MB），传至安卓手机直接安装即可。
 
 ### 权限说明
 
@@ -68,6 +68,7 @@ app/src/main/
     │   ├── AppInventoryScanner.kt       # 全盘主空间/分身应用与已卸载残留关联扫描
     │   ├── InstalledAppResolver.kt      # 抗 OEM 限制的多层已装应用解析器
     │   ├── ChatMediaDetector.kt         # QQ/微信/抖音聊天记录媒体目录识别器
+    │   ├── DirectoryGrouper.kt          # 哈希分桶目录折叠与按排序模式重排引擎
     │   ├── CleanAdvisor.kt              # 清理建议与三档风险规则引擎
     │   ├── FolderMapper.kt              # 文件夹与归属软件映射（含多用户空间）
     │   ├── FileClassifier.kt            # 7 大类扩展名与 MIME 分类器

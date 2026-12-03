@@ -71,6 +71,8 @@ import com.cleanlite.app.model.FileCategory
 import com.cleanlite.app.model.RiskLevel
 import com.cleanlite.app.model.ScannedFile
 import com.cleanlite.app.model.SortOption
+import com.cleanlite.app.scanner.DirectoryGrouper
+import com.cleanlite.app.scanner.FileDirectoryGroup
 import com.cleanlite.app.ui.theme.categoryVisual
 import com.cleanlite.app.ui.theme.riskVisual
 import com.cleanlite.app.util.Formatters
@@ -80,14 +82,6 @@ import java.io.File
 private data class FilterChipData(
     val key: String,
     val label: String,
-    val totalBytes: Long
-)
-
-data class DirectoryGroup(
-    val relativeDir: String,
-    val areaLabel: String,
-    val userId: Int = 0,
-    val files: List<ScannedFile>,
     val totalBytes: Long
 )
 
@@ -185,22 +179,11 @@ fun FileListScreen(
         }
     }
 
-    val groupedDirs = remember(visibleFiles, groupByFolder) {
+    val groupedDirs = remember(visibleFiles, groupByFolder, sortOption) {
         if (!groupByFolder) {
             emptyList()
         } else {
-            visibleFiles.groupBy { "${it.userId}:${it.relativeDir}" }
-                .map { (_, list) ->
-                    val first = list.first()
-                    DirectoryGroup(
-                        relativeDir = first.relativeDir,
-                        areaLabel = first.areaLabel,
-                        userId = first.userId,
-                        files = list,
-                        totalBytes = list.sumOf { it.sizeBytes }
-                    )
-                }
-                .sortedByDescending { it.totalBytes }
+            DirectoryGrouper.groupAndSort(visibleFiles, sortOption)
         }
     }
 
@@ -334,6 +317,13 @@ fun FileListScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                FilterChip(
+                    selected = !groupByFolder,
+                    onClick = onToggleGroupByFolder,
+                    label = { Text(if (groupByFolder) "按目录分组" else "全局平铺", maxLines = 1, softWrap = false) }
+                )
+            }
             items(
                 listOf(
                     SortOption.SIZE_DESC to "体积最大",
@@ -345,7 +335,7 @@ fun FileListScreen(
                 FilterChip(
                     selected = sortOption == opt,
                     onClick = { onSortChange(opt) },
-                    label = { Text(label) }
+                    label = { Text(label, maxLines = 1, softWrap = false) }
                 )
             }
         }
@@ -452,7 +442,7 @@ fun FileListScreen(
 
 @Composable
 fun DirectoryGroupHeader(
-    group: DirectoryGroup,
+    group: FileDirectoryGroup,
     allSelected: Boolean,
     onToggleSelectGroup: () -> Unit,
     onOpenFolder: (() -> Unit)? = null

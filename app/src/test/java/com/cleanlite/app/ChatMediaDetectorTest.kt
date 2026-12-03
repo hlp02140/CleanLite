@@ -33,6 +33,24 @@ class ChatMediaDetectorTest {
                 "com.ss.android.ugc.aweme"
             )
         )
+        assertTrue(
+            ChatMediaDetector.isChatMedia(
+                "Android/data/com.tencent.mobileqq/Tencent/MobileQQ/thumb",
+                "com.tencent.mobileqq"
+            )
+        )
+        assertTrue(
+            ChatMediaDetector.isChatMedia(
+                "Android/data/com.tencent.mm/MicroMsg/c03a0ef72b440bde64d7ff9616144197/textstatus/v2_1234",
+                "com.tencent.mm"
+            )
+        )
+        assertTrue(
+            ChatMediaDetector.isChatMedia(
+                "DCIM/douyin",
+                "com.ss.android.ugc.aweme"
+            )
+        )
         assertFalse(
             ChatMediaDetector.isChatMedia(
                 "Android/data/com.tencent.mobileqq/files/qqvip/comic_splash",

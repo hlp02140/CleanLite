@@ -115,11 +115,11 @@ class StorageScanner(
             for (child in children) {
                 val name = child.name
                 if (!includeHidden && name.startsWith(".")) continue
-                if (isSymlink(child)) continue
 
                 if (child.isDirectory) {
+                    if (isSymlink(child)) continue
                     // Never index our own app private dir (avoids listing temp scan/preview cache)
-                    if (name == ownPackage && (dir.name == "data" || dir.name == "obb")) {
+                    if (name == ownPackage && (dir.name == "data" || dir.name == "obb" || dir.name == "media")) {
                         continue
                     }
                     stack.addLast(child)
@@ -213,7 +213,8 @@ class StorageScanner(
 
             val protectedRoots = listOf(
                 "$rootPath/Android/data",
-                "$rootPath/Android/obb"
+                "$rootPath/Android/obb",
+                "$rootPath/Android/media"
             )
             val rawEntries = shizukuBridge.scanProtectedDirs(protectedRoots, includeHidden)
             if (rawEntries.isNotEmpty()) {
