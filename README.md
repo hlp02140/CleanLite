@@ -32,17 +32,18 @@
 | 模块 | 能力说明 |
 | :--- | :--- |
 | **全量目录直扫** | 直接遍历内部存储树（`/storage/emulated/0`），完全绕过 `.nomedia` 隐藏屏蔽，支持检索隐藏目录（非递归栈防爆栈 + 目录级 `Os.lstat` 防符号链接死循环） |
-| **Shizuku 深度穿透与分身扫描** | 授权 Shizuku 后在独立特权进程穿透 `Android/data`、`Android/obb`、`Android/media` 及系统**应用分身空间**（如用户 `999` `/storage/emulated/999`），通过 `ParcelFileDescriptor` 流式传输结果，直出私有目录图片/视频缩略图 |
+| **Shizuku 深度穿透与分身扫描** | 授权 Shizuku 后在独立特权进程穿透 `Android/data`、`Android/obb`、`Android/media` 及系统**应用分身空间**（如用户 `999` `/storage/emulated/999`），通过 `ParcelFileDescriptor.createPipe()` 管道实时流式回传进度，支持秒停与私有目录缩略图直出 |
+| **本地快照持久化与时间节点** | 全盘扫描及全盘/单应用查重结果均以字符串池化 + GZIP 原子快照落盘保存并记录精确时间节点；切后台、杀后台或重启后秒级恢复无需重扫，删除/清缓存/卸载后自动同步更新快照，由用户按需决定是否重新扫描 |
 | **全盘文件头魔数与聊天媒体识别** | 对 ≥ 512B 的无后缀或未识别缓存文件自动嗅探文件头魔数（跳过日志/数据库提速），支持 `.jpg_`/`.apk.1`/`.tmp` 改名还原；支持 QQ、微信、抖音聊天记录一键筛选、哈希分桶目录折叠、完整 `yyyy-MM-dd` 日期与「目录分组 / 全局平铺」排序 |
 | **7 大全量分类 + 归属映射** | 覆盖 **图片 / 视频 / 音频 / 文档 / 压缩包 / 安装包 / 其他文件**；自动识别常见应用共享目录（含 `Pictures`/`Download`/`Movies`/`DCIM`）及本机已装应用名，清晰展示文件所属文件夹与软件 |
 | **手机存储空间智能分析** | 环形占比图 + 多段彩色结构条可视化展示外存与系统内部占用，附带清理潜力诊断及「应用 Top 10 / 目录 Top 10 / 超大文件 Top 20」排行 |
-| **后台重复文件一键清理（全盘 + 单应用）** | 三阶段精确查重（体积初筛 → 首尾 16KB 特征 → 全量 SHA-256，支持 Shizuku 就地算哈希）；退出界面或切后台持续运行并挂载通知栏进度条，再次进入不重置 |
+| **后台重复文件一键清理（全盘 + 单应用）** | 三阶段精确查重（体积初筛 → 首尾 16KB 特征，≤16KB 小文件免二次哈希 → 全量 SHA-256，支持 Shizuku 就地算哈希）；全盘与各单应用结果独立缓存并保留各自时间节点，退出或切后台持续运行并挂载通知栏进度条 |
 | **全盘应用与分身专项清理** | 分离展示 **有产生文件 / 应用分身 / 用户应用 / 系统应用 / 已卸载残留**，兼容国产 ROM「读取应用列表」限制；支持单应用/分身独立清缓存、查重、跳转系统存储与安全卸载 |
 | **清理建议、风险预警与目录跳转** | 三档色标（建议清理 / 按需确认 / 高风险慎删），高风险文件删除前弹窗二次预警；支持一键跳转系统或第三方文件管理器（自动复制路径兜底） |
 
 ## 下载与安装
 
-前往 [Releases 页面](https://github.com/hlp02140/CleanLite/releases/latest) 下载 `CleanLite-v2.3.0-release.apk`（约 1.58 MB），传至安卓手机直接安装即可。
+前往 [Releases 页面](https://github.com/hlp02140/CleanLite/releases/latest) 下载 `CleanLite-v2.4.0-release.apk`（约 1.58 MB），传至安卓手机直接安装即可。
 
 ### 权限说明
 
@@ -62,8 +63,9 @@ app/src/main/
     ├── MainActivity.kt                  # 单 Activity 入口与权限/路由协调
     ├── model/FileModels.kt              # 文件、分类、重复组、应用/分身存储与风险模型
     ├── scanner/
-    │   ├── StorageScanner.kt            # 全盘直扫、Shizuku 穿透与分身空间扫描引擎
-    │   ├── DuplicateScanner.kt          # 三阶段精确查重引擎
+    │   ├── StorageScanner.kt            # 全盘直扫、Shizuku 管道流式穿透与分身空间扫描引擎
+    │   ├── ScanSnapshotStore.kt         # 字符串池化 + GZIP 原子二进制快照存储与删后裁剪
+    │   ├── DuplicateScanner.kt          # 三阶段精确查重引擎（小文件免二次全量哈希）
     │   ├── FileHasher.kt                # 首尾采样 + 全量 SHA-256 哈希
     │   ├── AppInventoryScanner.kt       # 全盘主空间/分身应用与已卸载残留关联扫描
     │   ├── InstalledAppResolver.kt      # 抗 OEM 限制的多层已装应用解析器
@@ -83,7 +85,7 @@ app/src/main/
     │   ├── FileOpener.kt                # 元数据解析、系统打开与多 ROM 文件管理跳转
     │   ├── ShizukuThumbnailFetcher.kt   # Shizuku 媒体缩略图 / APK 与应用图标加载器
     │   └── Formatters.kt                # 体积、完整年月日时间与时长格式化
-    ├── vm/CleanerViewModel.kt           # 统一状态管理与后台持久化任务调度
+    ├── vm/CleanerViewModel.kt           # Application 级常驻状态管理、快照恢复与后台任务调度
     └── ui/                              # Jetpack Compose Material 3 界面
 ```
 

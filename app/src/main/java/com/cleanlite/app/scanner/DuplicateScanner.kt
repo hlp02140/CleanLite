@@ -109,28 +109,40 @@ class DuplicateScanner(private val shizukuBridge: ShizukuBridge) {
             return@withContext emptyList()
         }
 
-        // Stage 3: Full SHA-256 verification for 100% exactness
-        onProgress(
-            DuplicateScanProgress(
-                isScanning = true,
-                phaseLabel = "第 3/3 步：SHA-256 精确比对...",
-                processedCandidates = 0,
-                totalCandidates = partialCandidates.size
-            )
-        )
-        val fullHashes = computeHashesForFiles(partialCandidates, fullHash = true) { done ->
+        // Stage 3: Full SHA-256 verification only for files > 16KB (<= 16KB were already read in full in Stage 2)
+        val (smallExact, largeCandidates) = partialCandidates.partition {
+            it.sizeBytes <= FileHasher.FULL_READ_PARTIAL_LIMIT_BYTES
+        }
+        val finalHashes = HashMap<String, String>(partialCandidates.size)
+        for (file in smallExact) {
+            val ph = partialHashes[file.path] ?: continue
+            finalHashes[file.path] = "s:$ph"
+        }
+
+        if (largeCandidates.isNotEmpty()) {
             onProgress(
                 DuplicateScanProgress(
                     isScanning = true,
                     phaseLabel = "第 3/3 步：SHA-256 精确比对...",
-                    processedCandidates = done,
-                    totalCandidates = partialCandidates.size
+                    processedCandidates = 0,
+                    totalCandidates = largeCandidates.size
                 )
             )
+            val fullHashes = computeHashesForFiles(largeCandidates, fullHash = true) { done ->
+                onProgress(
+                    DuplicateScanProgress(
+                        isScanning = true,
+                        phaseLabel = "第 3/3 步：SHA-256 精确比对...",
+                        processedCandidates = done,
+                        totalCandidates = largeCandidates.size
+                    )
+                )
+            }
+            finalHashes.putAll(fullHashes)
         }
 
         val groups = partialCandidates
-            .mapNotNull { file -> fullHashes[file.path]?.let { h -> h to file } }
+            .mapNotNull { file -> finalHashes[file.path]?.let { h -> h to file } }
             .groupBy({ it.first }, { it.second })
             .mapNotNull { (hash, dupFiles) ->
                 if (dupFiles.size < 2) return@mapNotNull null
@@ -153,8 +165,8 @@ class DuplicateScanner(private val shizukuBridge: ShizukuBridge) {
             DuplicateScanProgress(
                 isScanning = false,
                 phaseLabel = "查重完成",
-                processedCandidates = partialCandidates.size,
-                totalCandidates = partialCandidates.size
+                processedCandidates = largeCandidates.size.coerceAtLeast(partialCandidates.size),
+                totalCandidates = largeCandidates.size.coerceAtLeast(partialCandidates.size)
             )
         )
         groups

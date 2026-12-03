@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cleanlite.app.model.AppStorageEntry
+import com.cleanlite.app.model.DuplicateScopeSnapshot
 import com.cleanlite.app.model.FileCategory
 import com.cleanlite.app.model.RiskLevel
 import com.cleanlite.app.model.ScannedFile
@@ -489,6 +490,7 @@ fun AppDetailScreen(
     activeCategoryKey: String?,
     activeRiskFilter: RiskLevel?,
     activeChatOnly: Boolean,
+    cachedDuplicateSnapshot: DuplicateScopeSnapshot?,
     isDuplicateScanningThisApp: Boolean,
     duplicateProgressText: String,
     selectedPaths: Set<String>,
@@ -550,9 +552,9 @@ fun AppDetailScreen(
         else DirectoryGrouper.groupAndSort(visibleFiles, sortOption)
     }
 
-    val selectedBytes = remember(allFiles, selectedPaths) {
+    val selectedBytes = remember(appFiles, selectedPaths) {
         if (selectedPaths.isEmpty()) 0L
-        else allFiles.asSequence().filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
+        else appFiles.asSequence().filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
     }
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -773,12 +775,23 @@ fun AppDetailScreen(
                                     modifier = Modifier.size(17.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (isDuplicateScanningThisApp) {
+                                val dupButtonText = when {
+                                    isDuplicateScanningThisApp ->
                                         "后台查重进行中：$duplicateProgressText · 点击查看"
-                                    } else {
-                                        "检测 ${appEntry.appName} 内的重复图片 / 视频 / 文档并清理"
-                                    },
+                                    cachedDuplicateSnapshot != null -> {
+                                        val t = Formatters.formatCompactDate(cachedDuplicateSnapshot.scannedAtMs)
+                                        val rCount = cachedDuplicateSnapshot.groups.sumOf { it.redundantCount }
+                                        val rBytes = cachedDuplicateSnapshot.groups.sumOf { it.reclaimableBytes }
+                                        if (rCount > 0) {
+                                            "查看 ${appEntry.appName} 重复文件（$t · $rCount 份 · 省 ${Formatters.formatBytes(rBytes)}）"
+                                        } else {
+                                            "查看 ${appEntry.appName} 查重结果（$t · 无重复）"
+                                        }
+                                    }
+                                    else -> "检测 ${appEntry.appName} 内的重复图片 / 视频 / 文档并清理"
+                                }
+                                Text(
+                                    text = dupButtonText,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,

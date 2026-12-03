@@ -39,6 +39,24 @@ class DuplicateAndHasherTest {
     }
 
     @Test
+    fun hasher_smallFilePartialHashCoversEntireContent() {
+        val f1 = tempFolder.newFile("small1.bin")
+        val f2 = tempFolder.newFile("small2.bin")
+        val f3 = tempFolder.newFile("small3.bin")
+
+        val data1 = ByteArray(12 * 1024) { 42 } // <= 16KB FULL_READ_PARTIAL_LIMIT_BYTES
+        val data2 = data1.copyOf()
+        val data3 = data1.copyOf().also { it[6 * 1024] = 9 } // 1 byte differs in middle
+
+        f1.writeBytes(data1)
+        f2.writeBytes(data2)
+        f3.writeBytes(data3)
+
+        assertEquals(FileHasher.partialHash(f1), FileHasher.partialHash(f2))
+        assertNotEquals(FileHasher.partialHash(f1), FileHasher.partialHash(f3))
+    }
+
+    @Test
     fun chooseBestKeepPath_prefersCameraOriginalOverAppCacheCopy() {
         val cacheCopy = ScannedFile(
             path = "/storage/emulated/0/Android/data/com.tencent.mobileqq/cache/img.jpg",

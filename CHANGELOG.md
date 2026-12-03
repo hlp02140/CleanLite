@@ -4,6 +4,23 @@ All notable changes to **CleanLite（全盘清）** will be documented in this f
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-03
+
+### Added
+- **本地快照持久化与扫描时间节点（`ScanSnapshotStore`）**：采用字符串池化 + GZIP 压缩的紧凑二进制原子快照（`.tmp` 写入后原子替换），持久保存全盘扫描结果与全盘/单应用查重结果及各自的时间节点；切后台、返回桌面或被系统杀后台重启后均直接秒级恢复上次结果，无需重复扫描，由用户参考时间节点自行决定是否重扫。
+- **删后状态自动同步落盘**：删除文件、清理缓存或彻底卸载后，自动从全盘文件清单与所有已缓存的重复文件结果中剔除对应条目、更新清理计数并同步写入本地快照，退出重进始终保持清理后的最新结果。
+- **内置版本号与 GitHub 开源项目入口**：首页顶部标题栏新增当前版本号徽章（`v2.4.0`），首页底部新增「关于全盘清 · 开源项目」卡片，展示当前版本与 Build 号并支持一键跳转或复制 GitHub 开源主页（保持纯离线零联网权限）。
+
+### Changed
+- **Application 级常驻状态与任务生命周期**：将 `CleanerViewModel` 状态与后台扫描/查重协程提升至 `CleanLiteApp` 进程级持有，修复返回退出页面或 Activity 重建时重置结果、打断后台任务的问题。
+- **Shizuku 管道流式扫描与实时进度**：将 `ShizukuBridge` 的 `Android/data` 与应用分身扫描由临时文件阻塞模式升级为 `ParcelFileDescriptor.createPipe()` 实时流式管道读取，扫描期间实时刷新文件数/体积进度且支持随时秒停。
+- **小文件免二次全量哈希提速**：`DuplicateScanner` 对 `<= 16 KB` 候选文件复用阶段二全文件内容 SHA-256 特征，省去阶段三重复磁盘与 Shizuku IPC 哈希，显著加快查重速度。
+- **多作用域查重独立缓存与列表勾选提速**：全盘查重与各单应用查重分别独立缓存并保留各自时间节点，互不覆盖；优化文件列表、应用详情与查重页的已选体积计算与日期格式化器（`ThreadLocal<SimpleDateFormat>`）。
+
+### Fixed
+- **修复外部已删文件在缓存快照中被误报「因权限未能删除」的问题**：删除时自动识别已不存在的失效条目并同步移出清单，不虚增释放空间。
+- **修复应用详情页清缓存/彻底卸载后目录内旧文件记录残留，以及切后台返回应用列表触发不必要转圈重载的问题**。
+
 ## [2.3.0] - 2026-12-03
 
 ### Added

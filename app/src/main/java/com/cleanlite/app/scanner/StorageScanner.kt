@@ -21,8 +21,12 @@ import kotlin.coroutines.coroutineContext
 
 data class DeleteExecutionResult(
     val deletedPaths: Set<String>,
+    val alreadyMissingPaths: Set<String> = emptySet(),
     val report: DeleteReport
-)
+) {
+    val removedPaths: Set<String>
+        get() = if (alreadyMissingPaths.isEmpty()) deletedPaths else deletedPaths + alreadyMissingPaths
+}
 
 /**
  * Full-storage scanner that walks the entire external storage tree directly
@@ -216,19 +220,116 @@ class StorageScanner(
                 "$rootPath/Android/obb",
                 "$rootPath/Android/media"
             )
-            val rawEntries = shizukuBridge.scanProtectedDirs(protectedRoots, includeHidden)
-            if (rawEntries.isNotEmpty()) {
+            val needPrivilegedIo = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            shizukuBridge.scanProtectedDirsStreaming(protectedRoots, includeHidden) { entry ->
                 shizukuIncluded = true
-                val needPrivilegedIo = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                for (entry in rawEntries) {
-                    coroutineContext.ensureActive()
-                    if (!seenPaths.add(entry.path)) continue
+                if (!seenPaths.add(entry.path)) return@scanProtectedDirsStreaming
+                val name = entry.path.substringAfterLast('/')
+                val rawExt = FileClassifier.extractExtension(name)
+                val effectiveExt = if (entry.magicExtension.isNotEmpty()) entry.magicExtension else rawExt
+                val category = FileClassifier.classifyExtension(effectiveExt)
+                val attribution = FolderMapper.attribute(entry.path, rootPath, packageLabelResolver)
+                val ownerInstalled = isUser0Installed(attribution.ownerPackage)
+                val isChat = ChatMediaDetector.isChatMedia(attribution.relativeDir, attribution.ownerPackage)
+                val advice = CleanAdvisor.evaluate(
+                    relativeDir = attribution.relativeDir,
+                    fileName = name,
+                    extension = effectiveExt,
+                    category = category,
+                    ownerPackage = attribution.ownerPackage,
+                    ownerAppName = attribution.ownerAppName,
+                    ownerInstalled = ownerInstalled,
+                    detectedByMagic = entry.magicExtension.isNotEmpty()
+                )
+
+                results.add(
+                    ScannedFile(
+                        path = entry.path,
+                        name = name,
+                        extension = effectiveExt,
+                        sizeBytes = entry.sizeBytes,
+                        lastModifiedMs = entry.lastModifiedMs,
+                        category = category,
+                        relativeDir = attribution.relativeDir,
+                        areaKey = attribution.areaKey,
+                        areaLabel = attribution.areaLabel,
+                        ownerPackage = attribution.ownerPackage,
+                        ownerAppName = attribution.ownerAppName,
+                        ownerInstalled = ownerInstalled,
+                        userId = 0,
+                        userLabel = "",
+                        isChatMedia = isChat,
+                        advice = advice,
+                        requiresShizuku = needPrivilegedIo,
+                        detectedByMagic = entry.magicExtension.isNotEmpty(),
+                        isHidden = attribution.isHidden
+                    )
+                )
+                scannedBytes += entry.sizeBytes
+
+                val now = System.currentTimeMillis()
+                if (now - lastEmitMs >= 120L) {
+                    lastEmitMs = now
+                    onProgress(
+                        ScanProgress(
+                            isScanning = true,
+                            phaseLabel = "正在通过 Shizuku 深度穿透 Android/data...",
+                            currentPath = attribution.relativeDir,
+                            scannedFiles = results.size,
+                            scannedBytes = scannedBytes,
+                            shizukuIncluded = true
+                        )
+                    )
+                }
+            }
+
+            // Phase 3: Full scan of accessible secondary / app-clone spaces (e.g., user 999 /storage/emulated/999)
+            val secondaryUsers = shizukuBridge.listSecondaryUsers()
+            for (userProfile in secondaryUsers) {
+                coroutineContext.ensureActive()
+                onProgress(
+                    ScanProgress(
+                        isScanning = true,
+                        phaseLabel = "正在全量扫描「${userProfile.label}」空间 (用户 ${userProfile.userId})...",
+                        currentPath = userProfile.storageRoot,
+                        scannedFiles = results.size,
+                        scannedBytes = scannedBytes,
+                        shizukuIncluded = true,
+                        clonedUsersScanned = clonedUsersScanned
+                    )
+                )
+
+                val cloneRecords = shizukuBridge.listPackagesForUser(userProfile.userId)
+                val cloneInstalledPkgs = if (cloneRecords.isNotEmpty()) {
+                    cloneRecords.mapTo(HashSet(cloneRecords.size)) { it.packageName }
+                } else {
+                    shizukuBridge.listUserPackages(userProfile.userId)
+                }
+                var foundInClone = false
+                shizukuBridge.scanProtectedDirsStreaming(
+                    listOf(userProfile.storageRoot),
+                    includeHidden
+                ) { entry ->
+                    shizukuIncluded = true
+                    if (!foundInClone) {
+                        foundInClone = true
+                        clonedUsersScanned++
+                    }
+                    if (!seenPaths.add(entry.path)) return@scanProtectedDirsStreaming
                     val name = entry.path.substringAfterLast('/')
                     val rawExt = FileClassifier.extractExtension(name)
                     val effectiveExt = if (entry.magicExtension.isNotEmpty()) entry.magicExtension else rawExt
                     val category = FileClassifier.classifyExtension(effectiveExt)
-                    val attribution = FolderMapper.attribute(entry.path, rootPath, packageLabelResolver)
-                    val ownerInstalled = isUser0Installed(attribution.ownerPackage)
+                    val attribution = FolderMapper.attribute(
+                        absolutePath = entry.path,
+                        storageRoot = userProfile.storageRoot,
+                        packageLabelResolver = packageLabelResolver,
+                        userId = userProfile.userId,
+                        userLabel = userProfile.label
+                    )
+                    val ownerInstalled = attribution.ownerPackage == null ||
+                        attribution.ownerPackage in cloneInstalledPkgs ||
+                        (cloneInstalledPkgs.isEmpty() && isUser0Installed(attribution.ownerPackage))
                     val isChat = ChatMediaDetector.isChatMedia(attribution.relativeDir, attribution.ownerPackage)
                     val advice = CleanAdvisor.evaluate(
                         relativeDir = attribution.relativeDir,
@@ -255,101 +356,31 @@ class StorageScanner(
                             ownerPackage = attribution.ownerPackage,
                             ownerAppName = attribution.ownerAppName,
                             ownerInstalled = ownerInstalled,
-                            userId = 0,
-                            userLabel = "",
+                            userId = userProfile.userId,
+                            userLabel = userProfile.label,
                             isChatMedia = isChat,
                             advice = advice,
-                            requiresShizuku = needPrivilegedIo,
+                            requiresShizuku = true,
                             detectedByMagic = entry.magicExtension.isNotEmpty(),
                             isHidden = attribution.isHidden
                         )
                     )
                     scannedBytes += entry.sizeBytes
-                }
-            }
 
-            // Phase 3: Full scan of accessible secondary / app-clone spaces (e.g., user 999 /storage/emulated/999)
-            val secondaryUsers = shizukuBridge.listSecondaryUsers()
-            for (userProfile in secondaryUsers) {
-                coroutineContext.ensureActive()
-                onProgress(
-                    ScanProgress(
-                        isScanning = true,
-                        phaseLabel = "正在全量扫描「${userProfile.label}」空间 (用户 ${userProfile.userId})...",
-                        currentPath = userProfile.storageRoot,
-                        scannedFiles = results.size,
-                        scannedBytes = scannedBytes,
-                        shizukuIncluded = true,
-                        clonedUsersScanned = clonedUsersScanned
-                    )
-                )
-
-                val cloneRecords = shizukuBridge.listPackagesForUser(userProfile.userId)
-                val cloneInstalledPkgs = if (cloneRecords.isNotEmpty()) {
-                    cloneRecords.mapTo(HashSet(cloneRecords.size)) { it.packageName }
-                } else {
-                    shizukuBridge.listUserPackages(userProfile.userId)
-                }
-                val cloneEntries = shizukuBridge.scanProtectedDirs(
-                    listOf(userProfile.storageRoot),
-                    includeHidden
-                )
-                if (cloneEntries.isNotEmpty()) {
-                    shizukuIncluded = true
-                    clonedUsersScanned++
-                    for (entry in cloneEntries) {
-                        coroutineContext.ensureActive()
-                        if (!seenPaths.add(entry.path)) continue
-                        val name = entry.path.substringAfterLast('/')
-                        val rawExt = FileClassifier.extractExtension(name)
-                        val effectiveExt = if (entry.magicExtension.isNotEmpty()) entry.magicExtension else rawExt
-                        val category = FileClassifier.classifyExtension(effectiveExt)
-                        val attribution = FolderMapper.attribute(
-                            absolutePath = entry.path,
-                            storageRoot = userProfile.storageRoot,
-                            packageLabelResolver = packageLabelResolver,
-                            userId = userProfile.userId,
-                            userLabel = userProfile.label
-                        )
-                        val ownerInstalled = attribution.ownerPackage == null ||
-                            attribution.ownerPackage in cloneInstalledPkgs ||
-                            (cloneInstalledPkgs.isEmpty() && isUser0Installed(attribution.ownerPackage))
-                        val isChat = ChatMediaDetector.isChatMedia(attribution.relativeDir, attribution.ownerPackage)
-                        val advice = CleanAdvisor.evaluate(
-                            relativeDir = attribution.relativeDir,
-                            fileName = name,
-                            extension = effectiveExt,
-                            category = category,
-                            ownerPackage = attribution.ownerPackage,
-                            ownerAppName = attribution.ownerAppName,
-                            ownerInstalled = ownerInstalled,
-                            detectedByMagic = entry.magicExtension.isNotEmpty()
-                        )
-
-                        results.add(
-                            ScannedFile(
-                                path = entry.path,
-                                name = name,
-                                extension = effectiveExt,
-                                sizeBytes = entry.sizeBytes,
-                                lastModifiedMs = entry.lastModifiedMs,
-                                category = category,
-                                relativeDir = attribution.relativeDir,
-                                areaKey = attribution.areaKey,
-                                areaLabel = attribution.areaLabel,
-                                ownerPackage = attribution.ownerPackage,
-                                ownerAppName = attribution.ownerAppName,
-                                ownerInstalled = ownerInstalled,
-                                userId = userProfile.userId,
-                                userLabel = userProfile.label,
-                                isChatMedia = isChat,
-                                advice = advice,
-                                requiresShizuku = true,
-                                detectedByMagic = entry.magicExtension.isNotEmpty(),
-                                isHidden = attribution.isHidden
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 120L) {
+                        lastEmitMs = now
+                        onProgress(
+                            ScanProgress(
+                                isScanning = true,
+                                phaseLabel = "正在全量扫描「${userProfile.label}」空间 (用户 ${userProfile.userId})...",
+                                currentPath = attribution.relativeDir,
+                                scannedFiles = results.size,
+                                scannedBytes = scannedBytes,
+                                shizukuIncluded = true,
+                                clonedUsersScanned = clonedUsersScanned
                             )
                         )
-                        scannedBytes += entry.sizeBytes
                     }
                 }
             }
@@ -383,12 +414,18 @@ class StorageScanner(
         val shizukuTargets = targets.filter { it.requiresShizuku }
 
         val deletedPaths = HashSet<String>(targets.size)
+        val alreadyMissingPaths = HashSet<String>()
         val deletedNormalPaths = ArrayList<String>(normalTargets.size)
         var freedBytes = 0L
 
         for (item in normalTargets) {
             val file = File(item.path)
-            if (file.exists() && !file.isDirectory && file.delete()) {
+            if (!file.exists()) {
+                val parent = file.parentFile
+                if (parent == null || !parent.exists() || parent.canRead()) {
+                    alreadyMissingPaths.add(item.path)
+                }
+            } else if (!file.isDirectory && file.delete()) {
                 deletedPaths.add(item.path)
                 deletedNormalPaths.add(item.path)
                 freedBytes += item.sizeBytes
@@ -411,22 +448,31 @@ class StorageScanner(
 
         if (shizukuTargets.isNotEmpty()) {
             val shizukuDeleted = shizukuBridge.deletePaths(shizukuTargets.map { it.path })
+            val notDeleted = ArrayList<String>()
             for (item in shizukuTargets) {
                 if (item.path in shizukuDeleted) {
                     deletedPaths.add(item.path)
                     freedBytes += item.sizeBytes
+                } else {
+                    notDeleted.add(item.path)
                 }
+            }
+            if (notDeleted.isNotEmpty()) {
+                alreadyMissingPaths.addAll(shizukuBridge.findMissingPaths(notDeleted))
             }
         }
 
         val deletedCount = deletedPaths.size
+        val missingCount = alreadyMissingPaths.size
         DeleteExecutionResult(
             deletedPaths = deletedPaths,
+            alreadyMissingPaths = alreadyMissingPaths,
             report = DeleteReport(
                 requestedCount = targets.size,
                 deletedCount = deletedCount,
-                failedCount = (targets.size - deletedCount).coerceAtLeast(0),
-                freedBytes = freedBytes
+                failedCount = (targets.size - deletedCount - missingCount).coerceAtLeast(0),
+                freedBytes = freedBytes,
+                alreadyMissingCount = missingCount
             )
         )
     }

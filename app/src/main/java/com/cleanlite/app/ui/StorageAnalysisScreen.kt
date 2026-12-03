@@ -186,7 +186,11 @@ fun StorageAnalysisScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "一眼看清手机空间都用到了哪里",
+                        text = if (state.lastFullScanAtMs > 0L) {
+                            "数据时间节点：${Formatters.formatTimeNode(state.lastFullScanAtMs)}"
+                        } else {
+                            "一眼看清手机空间都用到了哪里"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -378,8 +382,9 @@ fun StorageAnalysisScreen(
                 val safeBytes = safeCleanStats[1]
                 val highRiskCount = safeCleanStats[2].toInt()
                 val highRiskBytes = safeCleanStats[3]
-                val dupKnown = state.hasCompletedDuplicateScan && state.duplicateScopeKey == null
-                val dupReclaim = if (dupKnown) state.duplicateGroups.sumOf { it.reclaimableBytes } else 0L
+                val globalDup = state.globalDuplicateSnapshot
+                val dupKnown = globalDup != null
+                val dupReclaim = globalDup?.groups?.sumOf { it.reclaimableBytes } ?: 0L
 
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -411,8 +416,10 @@ fun StorageAnalysisScreen(
                             icon = Icons.Rounded.ContentCopy,
                             accent = Color(0xFFEA580C),
                             title = "重复文件冗余空间",
-                            subtitle = if (dupKnown) {
-                                if (dupReclaim > 0L) "可一键释放 ${Formatters.formatBytes(dupReclaim)}" else "未发现重复文件"
+                            subtitle = if (globalDup != null) {
+                                val t = Formatters.formatCompactDate(globalDup.scannedAtMs)
+                                if (dupReclaim > 0L) "$t 查重 · 可一键释放 ${Formatters.formatBytes(dupReclaim)}"
+                                else "$t 查重 · 未发现重复文件"
                             } else {
                                 "尚未运行全盘查重，点击立即检测重复图片/视频"
                             },

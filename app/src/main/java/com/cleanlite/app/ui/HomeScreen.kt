@@ -23,11 +23,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Warning
@@ -57,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cleanlite.app.BuildConfig
 import com.cleanlite.app.model.CategorySummary
 import com.cleanlite.app.model.FileCategory
 import com.cleanlite.app.model.FolderAreaSummary
@@ -84,7 +88,9 @@ fun HomeScreen(
     onResumeRunningDuplicates: () -> Unit,
     onOpenAppList: () -> Unit,
     onOpenStorageAnalysis: () -> Unit,
-    onOpenFolderInFileManager: (String, Int) -> Unit
+    onOpenFolderInFileManager: (String, Int) -> Unit,
+    onOpenGitHub: () -> Unit,
+    onCopyGitHub: () -> Unit
 ) {
     val primaryCategories = state.categorySummaries.filter { it.category != FileCategory.OTHER }
     val otherSummary = state.categorySummaries.firstOrNull { it.category == FileCategory.OTHER }
@@ -99,11 +105,28 @@ fun HomeScreen(
         TopAppBar(
             title = {
                 Column {
-                    Text(
-                        text = "全盘清",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "全盘清",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = "全量目录检索 · 无视 .nomedia 盲区",
                         style = MaterialTheme.typography.bodySmall,
@@ -218,15 +241,18 @@ fun HomeScreen(
             }
 
             item {
-                val fullDupDone = state.hasCompletedDuplicateScan && state.duplicateScopeKey == null
-                val dupRedundant = if (fullDupDone) state.duplicateGroups.sumOf { it.redundantCount } else 0
-                val dupReclaim = if (fullDupDone) state.duplicateGroups.sumOf { it.reclaimableBytes } else 0L
+                val globalDup = state.globalDuplicateSnapshot
+                val dupRedundant = globalDup?.groups?.sumOf { it.redundantCount } ?: 0
+                val dupReclaim = globalDup?.groups?.sumOf { it.reclaimableBytes } ?: 0L
+                val isGlobalDupScanning = state.duplicateProgress.isScanning &&
+                    state.duplicateScopeKey.isNullOrEmpty()
                 val dupSubtitle = when {
-                    state.duplicateProgress.isScanning && state.duplicateScopeKey == null ->
+                    isGlobalDupScanning ->
                         "后台查重中 (${state.duplicateProgress.processedCandidates}/${state.duplicateProgress.totalCandidates})"
-                    fullDupDone && dupRedundant > 0 ->
-                        "$dupRedundant 个重复 · 可省 ${Formatters.formatBytes(dupReclaim)}"
-                    fullDupDone -> "未发现重复文件"
+                    globalDup != null && dupRedundant > 0 ->
+                        "${Formatters.formatCompactDate(globalDup.scannedAtMs)} · $dupRedundant 份 · 省 ${Formatters.formatBytes(dupReclaim)}"
+                    globalDup != null ->
+                        "${Formatters.formatCompactDate(globalDup.scannedAtMs)} · 未发现重复"
                     state.hasCompletedScan -> "图片/视频/文档一键查重"
                     else -> "先扫描后一键查重"
                 }
@@ -337,6 +363,13 @@ fun HomeScreen(
                 }
             }
 
+            item {
+                AboutProjectCard(
+                    onOpenGitHub = onOpenGitHub,
+                    onCopyGitHub = onCopyGitHub
+                )
+            }
+
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
@@ -412,7 +445,21 @@ private fun StorageScanCard(
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
 
-            if (state.scanProgress.isScanning) {
+            if (state.isRestoringSnapshot && !state.scanProgress.isScanning) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                    Text(
+                        text = "正在恢复上次本地扫描快照...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (state.scanProgress.isScanning) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     LinearProgressIndicator(
                         modifier = Modifier
@@ -479,13 +526,52 @@ private fun StorageScanCard(
                 }
 
                 if (state.hasCompletedScan) {
+                    if (state.lastFullScanAtMs > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "上次全盘扫描：${Formatters.formatTimeNode(state.lastFullScanAtMs)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    val syncHint = if (state.deletedSinceScanCount > 0) {
+                                        "已同步清理 ${state.deletedSinceScanCount} 项 · 切后台或重启无需重扫，按需手动更新"
+                                    } else {
+                                        "结果已本地持久化 · 切后台或重启直接复用，按需手动重扫"
+                                    }
+                                    Text(
+                                        text = syncHint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                     val scopeTip = when {
                         state.scanProgress.clonedUsersScanned > 0 ->
-                            "本次已包含 Shizuku 穿透 Android/data 及 ${state.scanProgress.clonedUsersScanned} 个应用分身空间"
+                            "已包含 Shizuku 穿透 Android/data 及 ${state.scanProgress.clonedUsersScanned} 个应用分身空间"
                         state.scanProgress.shizukuIncluded ->
-                            "本次已包含 Shizuku 穿透 Android/data 目录"
+                            "已包含 Shizuku 穿透 Android/data 目录"
                         else ->
-                            "本次已扫描内部存储全部常规与隐藏目录"
+                            "已扫描内部存储全部常规与隐藏目录"
                     }
                     Text(
                         text = scopeTip,
@@ -969,6 +1055,106 @@ fun FolderAreaCard(
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun AboutProjectCard(
+    onOpenGitHub: () -> Unit,
+    onCopyGitHub: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Code,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "全盘清 CleanLite · v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Build ${BuildConfig.VERSION_CODE} · 纯离线无广告 · MIT 开源协议",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenGitHub),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "GitHub 开源项目主页",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "https://github.com/hlp02140/CleanLite",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onCopyGitHub,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制项目地址",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInNew,
+                        contentDescription = "打开 GitHub 主页",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }

@@ -13,17 +13,20 @@ import com.cleanlite.app.scanner.InstalledAppResolver
 import com.cleanlite.app.scanner.RawScannedEntry
 import com.cleanlite.app.scanner.ScanLineCodec
 import com.cleanlite.app.scanner.ShizukuPackageRecord
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
-import java.io.File
 
 /**
  * Manages Shizuku binder availability, permission checks, and lazy binding
@@ -183,42 +186,81 @@ class ShizukuBridge(private val appContext: Context) {
         }
     }
 
-    suspend fun scanProtectedDirs(
+    suspend fun scanProtectedDirsStreaming(
         rootPaths: List<String>,
-        includeHidden: Boolean
-    ): List<RawScannedEntry> = withContext(Dispatchers.IO) {
-        val svc = ensureService() ?: return@withContext emptyList()
-        val tempFile = File(appContext.cacheDir, "shizuku_scan_${System.currentTimeMillis()}.tsv")
-        try {
-            val pfd = ParcelFileDescriptor.open(
-                tempFile,
-                ParcelFileDescriptor.MODE_CREATE or
-                    ParcelFileDescriptor.MODE_TRUNCATE or
-                    ParcelFileDescriptor.MODE_WRITE_ONLY
-            )
-            pfd.use {
-                svc.scanDirectoriesToFd(
-                    rootPaths.toTypedArray(),
-                    it,
-                    includeHidden,
-                    appContext.packageName
-                )
-            }
-
-            if (!tempFile.exists()) return@withContext emptyList()
-            val results = ArrayList<RawScannedEntry>(1024)
-            tempFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                for (line in lines) {
-                    val decoded = ScanLineCodec.decode(line)
-                    if (decoded != null) results.add(decoded)
+        includeHidden: Boolean,
+        onEntry: (RawScannedEntry) -> Unit
+    ): Int = withContext(Dispatchers.IO) {
+        val svc = ensureService() ?: return@withContext 0
+        val pipe = try {
+            ParcelFileDescriptor.createPipe()
+        } catch (_: Throwable) {
+            return@withContext 0
+        }
+        val readFd = pipe[0]
+        val writeFd = pipe[1]
+        var count = 0
+        coroutineScope {
+            val producer = launch(Dispatchers.IO) {
+                try {
+                    svc.scanDirectoriesToFd(
+                        rootPaths.toTypedArray(),
+                        writeFd,
+                        includeHidden,
+                        appContext.packageName
+                    )
+                } catch (_: Throwable) {
+                    // Broken pipe on cancel or remote IPC failure
+                } finally {
+                    try {
+                        writeFd.close()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
-            results
-        } catch (_: Throwable) {
-            emptyList()
-        } finally {
-            tempFile.delete()
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(readFd)
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { reader ->
+                        while (true) {
+                            ensureActive()
+                            val line = reader.readLine() ?: break
+                            val decoded = ScanLineCodec.decode(line)
+                            if (decoded != null) {
+                                onEntry(decoded)
+                                count++
+                            }
+                        }
+                    }
+            } catch (ce: CancellationException) {
+                producer.cancel()
+                throw ce
+            } catch (_: Throwable) {
+            } finally {
+                try {
+                    readFd.close()
+                } catch (_: Throwable) {
+                }
+            }
+            producer.join()
         }
+        count
+    }
+
+    suspend fun findMissingPaths(paths: List<String>): Set<String> = withContext(Dispatchers.IO) {
+        if (paths.isEmpty()) return@withContext emptySet()
+        val svc = ensureService() ?: return@withContext emptySet()
+        val missing = HashSet<String>(paths.size)
+        for (chunk in paths.chunked(DELETE_BATCH_SIZE)) {
+            try {
+                val res = svc.findMissingPaths(chunk.toTypedArray())
+                if (res != null) {
+                    missing.addAll(res)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        missing
     }
 
     suspend fun deletePaths(paths: List<String>): Set<String> = withContext(Dispatchers.IO) {

@@ -24,4 +24,6 @@ interface IStorageUserService {
     int uninstallPackageForUser(String packageName, int userId) = 9;
 
     String[] listPackagesForUser(int userId) = 10;
+
+    String[] findMissingPaths(in String[] paths) = 11;
 }

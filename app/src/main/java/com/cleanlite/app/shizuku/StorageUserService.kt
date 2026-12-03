@@ -44,58 +44,65 @@ class StorageUserService : IStorageUserService.Stub {
         skipPackageName: String?
     ): Int {
         var count = 0
-        ParcelFileDescriptor.AutoCloseOutputStream(outputFd).bufferedWriter(Charsets.UTF_8).use { writer ->
-            val stack = ArrayDeque<File>()
-            for (root in rootPaths) {
-                val dir = File(root)
-                if (dir.exists() && dir.isDirectory) {
-                    stack.addLast(dir)
-                }
-            }
-
-            while (stack.isNotEmpty()) {
-                val dir = stack.removeLast()
-                val children = dir.listFiles() ?: continue
-                for (child in children) {
-                    val name = child.name
-                    if (!includeHidden && name.startsWith(".")) continue
-
-                    if (child.isDirectory) {
-                        if (isSymlink(child)) continue
-                        if (!skipPackageName.isNullOrEmpty() &&
-                            name == skipPackageName &&
-                            (dir.name == "data" || dir.name == "obb" || dir.name == "media")
-                        ) {
-                            continue
-                        }
-                        stack.addLast(child)
-                    } else if (child.isFile) {
-                        val size = child.length()
-                        if (size == 0L && name.equals(".nomedia", ignoreCase = true)) continue
-
-                        val ext = FileClassifier.extractExtension(name)
-                        val magicExt = if (MagicSniffer.shouldSniff(ext, size)) {
-                            MagicSniffer.sniffFile(child).orEmpty()
-                        } else {
-                            ""
-                        }
-
-                        writer.write(
-                            ScanLineCodec.encode(
-                                RawScannedEntry(
-                                    path = child.absolutePath,
-                                    sizeBytes = size,
-                                    lastModifiedMs = child.lastModified(),
-                                    magicExtension = magicExt
-                                )
-                            )
-                        )
-                        writer.newLine()
-                        count++
+        try {
+            ParcelFileDescriptor.AutoCloseOutputStream(outputFd).bufferedWriter(Charsets.UTF_8).use { writer ->
+                val stack = ArrayDeque<File>()
+                for (root in rootPaths) {
+                    val dir = File(root)
+                    if (dir.exists() && dir.isDirectory) {
+                        stack.addLast(dir)
                     }
                 }
+
+                while (stack.isNotEmpty()) {
+                    val dir = stack.removeLast()
+                    val children = dir.listFiles() ?: continue
+                    for (child in children) {
+                        val name = child.name
+                        if (!includeHidden && name.startsWith(".")) continue
+
+                        if (child.isDirectory) {
+                            if (isSymlink(child)) continue
+                            if (!skipPackageName.isNullOrEmpty() &&
+                                name == skipPackageName &&
+                                (dir.name == "data" || dir.name == "obb" || dir.name == "media")
+                            ) {
+                                continue
+                            }
+                            stack.addLast(child)
+                        } else if (child.isFile) {
+                            val size = child.length()
+                            if (size == 0L && name.equals(".nomedia", ignoreCase = true)) continue
+
+                            val ext = FileClassifier.extractExtension(name)
+                            val magicExt = if (MagicSniffer.shouldSniff(ext, size)) {
+                                MagicSniffer.sniffFile(child).orEmpty()
+                            } else {
+                                ""
+                            }
+
+                            writer.write(
+                                ScanLineCodec.encode(
+                                    RawScannedEntry(
+                                        path = child.absolutePath,
+                                        sizeBytes = size,
+                                        lastModifiedMs = child.lastModified(),
+                                        magicExtension = magicExt
+                                    )
+                                )
+                            )
+                            writer.newLine()
+                            count++
+                            if ((count and 63) == 0) {
+                                writer.flush()
+                            }
+                        }
+                    }
+                }
+                writer.flush()
             }
-            writer.flush()
+        } catch (_: java.io.IOException) {
+            // Broken pipe when caller cancels streaming scan
         }
         return count
     }
@@ -264,6 +271,20 @@ class StorageUserService : IStorageUserService.Stub {
         return pkgFlags.entries.map { (pkg, isSystem) ->
             "$pkg\t${if (isSystem) 1 else 0}"
         }.toTypedArray()
+    }
+
+    override fun findMissingPaths(paths: Array<String>): Array<String> {
+        val missing = ArrayList<String>()
+        for (path in paths) {
+            val file = File(path)
+            if (!file.exists()) {
+                val parent = file.parentFile
+                if (parent == null || !parent.exists() || parent.canRead()) {
+                    missing.add(path)
+                }
+            }
+        }
+        return missing.toTypedArray()
     }
 
     private fun runPmListPackages(vararg args: String): Set<String> {

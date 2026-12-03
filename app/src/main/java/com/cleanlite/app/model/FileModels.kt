@@ -86,6 +86,13 @@ data class DuplicateGroup(
     val reclaimableBytes: Long get() = sizeBytes * redundantCount
 }
 
+data class DuplicateScopeSnapshot(
+    val scopeKey: String,
+    val scopeTitle: String?,
+    val scannedAtMs: Long,
+    val groups: List<DuplicateGroup>
+)
+
 data class DuplicateScanProgress(
     val isScanning: Boolean = false,
     val phaseLabel: String = "",
@@ -153,5 +160,6 @@ data class DeleteReport(
     val requestedCount: Int,
     val deletedCount: Int,
     val failedCount: Int,
-    val freedBytes: Long
+    val freedBytes: Long,
+    val alreadyMissingCount: Int = 0
 )

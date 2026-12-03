@@ -318,6 +318,23 @@ object FileOpener {
         }
     }
 
+    fun openExternalUrl(context: Context, url: String): Result<String> {
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            Result.success("已打开浏览器访问项目主页")
+        } catch (_: Throwable) {
+            copyText(context, url)
+            Result.failure(IllegalStateException("未找到可用浏览器，已复制链接到剪贴板"))
+        }
+    }
+
+    fun copyPlainText(context: Context, text: String) {
+        copyText(context, text)
+    }
+
     private fun copyText(context: Context, text: String) {
         try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

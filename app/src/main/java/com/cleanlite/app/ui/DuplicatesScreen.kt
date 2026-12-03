@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -63,11 +64,12 @@ import com.cleanlite.app.util.Formatters
 fun DuplicatesScreen(
     scopeTitle: String? = null,
     groups: List<DuplicateGroup>,
+    isScanning: Boolean,
     progress: DuplicateScanProgress,
     hasCompleted: Boolean,
+    scannedAtMs: Long,
     categoryFilter: FileCategory?,
     selectedPaths: Set<String>,
-    allFiles: List<ScannedFile>,
     onBack: () -> Unit,
     onRescan: () -> Unit,
     onCancelScan: () -> Unit,
@@ -89,9 +91,12 @@ fun DuplicatesScreen(
     }
     val totalReclaimable = remember(visibleGroups) { visibleGroups.sumOf { it.reclaimableBytes } }
     val totalRedundant = remember(visibleGroups) { visibleGroups.sumOf { it.redundantCount } }
-    val selectedBytes = remember(allFiles, selectedPaths) {
+    val selectedBytes = remember(groups, selectedPaths) {
         if (selectedPaths.isEmpty()) 0L
-        else allFiles.asSequence().filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
+        else groups.asSequence()
+            .flatMap { it.files.asSequence() }
+            .filter { it.path in selectedPaths }
+            .sumOf { it.sizeBytes }
     }
     val allVisibleRedundantPaths = remember(visibleGroups) {
         visibleGroups.flatMap { g -> g.files.filter { it.path != g.keepPath }.map { it.path } }
@@ -118,7 +123,9 @@ fun DuplicatesScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (scopeTitle.isNullOrBlank()) {
+                        text = if (scannedAtMs > 0L && !isScanning) {
+                            "查重时间节点：${Formatters.formatTimeNode(scannedAtMs)}"
+                        } else if (scopeTitle.isNullOrBlank()) {
                             "SHA-256 精确比对 · 涵盖图片/视频/文档等全部类型"
                         } else {
                             "仅在 $scopeTitle 产生的文件中检测重复图片/视频/文档"
@@ -131,7 +138,7 @@ fun DuplicatesScreen(
                 }
             },
             actions = {
-                if (!progress.isScanning) {
+                if (!isScanning) {
                     IconButton(onClick = onRescan) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "重新查重")
                     }
@@ -142,7 +149,7 @@ fun DuplicatesScreen(
             )
         )
 
-        if (progress.isScanning) {
+        if (isScanning) {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -231,12 +238,28 @@ fun DuplicatesScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (scannedAtMs > 0L) {
+                        Text(
+                            text = "上次查重时间：${Formatters.formatTimeNode(scannedAtMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = onRescan,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("重新查重")
+                    }
                 }
             }
             return
         }
 
-        // Summary + smart one-tap select card
+        // Summary + smart one-tap select card + time node
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -244,33 +267,58 @@ fun DuplicatesScreen(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "发现 ${visibleGroups.size} 组重复 · $totalRedundant 个冗余副本",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Text(
-                        text = "每组保留最优 1 份，预计可释放 ${Formatters.formatBytes(totalReclaimable)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                FilledTonalButton(
-                    onClick = { onSelectAllRedundant(categoryFilter) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("智能全选", style = MaterialTheme.typography.labelMedium)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "发现 ${visibleGroups.size} 组重复 · $totalRedundant 个冗余副本",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "每组保留最优 1 份，预计可释放 ${Formatters.formatBytes(totalReclaimable)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = { onSelectAllRedundant(categoryFilter) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("智能全选", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (scannedAtMs > 0L) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "上次查重：${Formatters.formatTimeNode(scannedAtMs)} · 删后自动同步，点右上角可重扫",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

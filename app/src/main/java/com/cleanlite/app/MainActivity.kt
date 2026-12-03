@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cleanlite.app.scanner.InstalledAppResolver
 import com.cleanlite.app.ui.AppActionConfirmDialog
 import com.cleanlite.app.ui.AppDetailScreen
@@ -108,16 +107,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val GITHUB_REPO_URL = "https://github.com/hlp02140/CleanLite"
+
 @Composable
 private fun CleanLiteRoot(
     onOpenAllFilesSettings: () -> Unit,
     onOpenOwnAppSettings: () -> Unit,
-    onOpenShizukuApp: () -> Boolean,
-    viewModel: CleanerViewModel = viewModel()
+    onOpenShizukuApp: () -> Boolean
 ) {
+    val context = LocalContext.current
+    val viewModel: CleanerViewModel = remember(context) {
+        (context.applicationContext as CleanLiteApp).cleanerViewModel
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
 
     val legacyStorageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -136,6 +139,7 @@ private fun CleanLiteRoot(
             viewModel.refreshAppInventory()
         } else {
             // If ROM doesn't prompt or user chose "never ask", jump directly to CleanLite permission settings
+            viewModel.markPendingInventoryRefresh()
             onOpenOwnAppSettings()
         }
     }
@@ -225,7 +229,11 @@ private fun CleanLiteRoot(
                         onResumeRunningDuplicates = viewModel::resumeRunningDuplicates,
                         onOpenAppList = viewModel::openAppList,
                         onOpenStorageAnalysis = viewModel::openStorageAnalysis,
-                        onOpenFolderInFileManager = viewModel::openFolderInFileManager
+                        onOpenFolderInFileManager = viewModel::openFolderInFileManager,
+                        onOpenGitHub = { viewModel.openExternalUrl(GITHUB_REPO_URL) },
+                        onCopyGitHub = {
+                            viewModel.copyTextWithFeedback(GITHUB_REPO_URL, "已复制 GitHub 开源项目地址")
+                        }
                     )
                 }
 
@@ -263,14 +271,18 @@ private fun CleanLiteRoot(
                 }
 
                 is AppScreen.Duplicates -> {
+                    val dupSnap = state.duplicateSnapshotFor(screen.scopeAppKey)
+                    val isScanningThisScope = state.duplicateProgress.isScanning &&
+                        state.duplicateScopeKey.orEmpty() == screen.scopeAppKey.orEmpty()
                     DuplicatesScreen(
                         scopeTitle = screen.scopeTitle,
-                        groups = state.duplicateGroups,
+                        groups = dupSnap?.groups.orEmpty(),
+                        isScanning = isScanningThisScope,
                         progress = state.duplicateProgress,
-                        hasCompleted = state.hasCompletedDuplicateScan,
+                        hasCompleted = dupSnap != null,
+                        scannedAtMs = dupSnap?.scannedAtMs ?: 0L,
                         categoryFilter = state.duplicateCategoryFilter,
                         selectedPaths = state.selectedPaths,
-                        allFiles = state.allFiles,
                         onBack = { viewModel.navigateBack() },
                         onRescan = {
                             ensureNotificationPermission()
@@ -315,7 +327,7 @@ private fun CleanLiteRoot(
                     val appEntry = state.appInventory.firstOrNull { it.appKey == screen.appKey }
                     if (appEntry != null) {
                         val isDupScanningThisApp = state.duplicateProgress.isScanning &&
-                            state.duplicateScopeKey == appEntry.appKey
+                            state.duplicateScopeKey.orEmpty() == appEntry.appKey
                         val dupText = if (state.duplicateProgress.totalCandidates > 0) {
                             "${state.duplicateProgress.processedCandidates}/${state.duplicateProgress.totalCandidates}"
                         } else {
@@ -330,6 +342,7 @@ private fun CleanLiteRoot(
                             activeCategoryKey = state.activeFilterKey,
                             activeRiskFilter = state.activeRiskFilter,
                             activeChatOnly = state.activeChatOnly,
+                            cachedDuplicateSnapshot = state.duplicateSnapshotFor(appEntry.appKey),
                             isDuplicateScanningThisApp = isDupScanningThisApp,
                             duplicateProgressText = dupText,
                             selectedPaths = state.selectedPaths,

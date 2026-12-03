@@ -13,6 +13,7 @@ import java.security.MessageDigest
  */
 object FileHasher {
     private const val SAMPLE_BYTES = 8 * 1024
+    const val FULL_READ_PARTIAL_LIMIT_BYTES = SAMPLE_BYTES * 2L
     private const val STREAM_BUFFER_BYTES = 64 * 1024
 
     fun compute(file: File, fullHash: Boolean): String? {

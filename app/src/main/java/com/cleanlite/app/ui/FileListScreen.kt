@@ -188,9 +188,9 @@ fun FileListScreen(
     }
 
     val totalVisibleBytes = remember(visibleFiles) { visibleFiles.sumOf { it.sizeBytes } }
-    val selectedBytes = remember(allFiles, selectedPaths) {
+    val selectedBytes = remember(baseFiles, selectedPaths) {
         if (selectedPaths.isEmpty()) 0L
-        else allFiles.asSequence().filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
+        else baseFiles.asSequence().filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
     }
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
